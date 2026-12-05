@@ -1,0 +1,42 @@
+[project]
+name = "cinemorph"
+version = "0.1.0"
+description = "AI text-to-video generation with a human in the loop"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.165.0",
+    "google-genai>=3.6.1",
+    "httpx>=0.28",
+    "langgraph>=1.2.24",
+    "moviepy==2.2.1",
+    "numpy>=2,<2.6",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.3",
+    "opentelemetry-instrumentation-fastapi>=0.66b3",
+    "opentelemetry-instrumentation-httpx>=0.66b3",
+    "opentelemetry-sdk>=1.45.3",
+    "pillow>=11",
+    "prometheus-client>=0.26.0",
+    "psycopg[binary]>=3.3.9",
+    "pydantic>=2.14.4",
+    "pyjwt>=2.10",
+    "python-dotenv>=1.2.4",
+    "redis>=8.2.0",
+    "sqlalchemy>=2.0",
+    "uvicorn>=0.55.0",
+]
+
+[dependency-groups]
+dev = [
+    "fakeredis>=2.41.0",
+    "locust>=2.47.0",
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests", "evals"]
+addopts = '-m "not live"'
+markers = ["live: calls real AI APIs (needs API keys, costs credits); run with -m live"]
+# MoviePy 2.2.1 uses a NumPy feature deprecated in NumPy 2.5 (hence numpy<2.6 above).
+filterwarnings = ["ignore:Setting the shape on a NumPy array:DeprecationWarning:moviepy"]

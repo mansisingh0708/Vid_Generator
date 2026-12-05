@@ -1,0 +1,30 @@
+# The front door. SITE_ADDRESS is ":80" by default (plain HTTP, any name).
+# Set SITE_ADDRESS=video.example.com (a domain pointing at this server) and
+# Caddy gets and renews an HTTPS certificate by itself.
+{$SITE_ADDRESS::80} {
+	encode gzip
+
+	# Prometheus reads /metrics inside Docker; the internet never does.
+	@private path /metrics /metrics/*
+	respond @private 404
+
+	# Everything else (the page at /, the API at /api/...) goes to the api containers.
+	reverse_proxy {
+		# Every api container (API_REPLICAS), looked up again every 10 s, taking turns.
+		dynamic a {
+			name api
+			port 8000
+			refresh 10s
+		}
+		lb_policy round_robin
+		lb_retries 2 # a container that is restarting: try the next one
+		fail_duration 10s
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		-Server
+	}
+}

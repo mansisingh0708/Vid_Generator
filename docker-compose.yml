@@ -1,0 +1,175 @@
+# The whole app, ready for many users:   docker compose up --build -d
+#
+#   http://localhost            the web page (through Caddy): sign up, then log in
+#   http://localhost/docs       the API
+#   http://127.0.0.1:3000       Grafana dashboards (user admin, password GRAFANA_PASSWORD)
+#   http://127.0.0.1:16686      Jaeger traces
+#   http://127.0.0.1:9090       Prometheus
+#
+# Login is on: sign up on the page (email + password, or Google). Login tokens are
+# JWTs signed with JWT_SECRET, which must be in .env (README, "Login").
+#
+# Settings (put them in .env next to this file, or before the command):
+#   CINEMORPH_FLAGS=--real       real, PAID mode for the web server and workers (default --preview: free)
+#   WORKERS=4                    worker processes (default 2)
+#   API_REPLICAS=4               web server processes (default 2); Caddy shares requests between them
+#   REQUIRE_LOGIN=no             turn login off (only on your own computer)
+#   POSTGRES_PASSWORD=...        set this to something secret on a server
+#   GRAFANA_PASSWORD=...         likewise
+#   SITE_ADDRESS=video.example.com  a domain pointing at the server: Caddy gets an HTTPS certificate
+#   LISTEN=0.0.0.0               let other computers reach ports 80/443 (default: this computer only)
+#   PUBLIC_URL=https://video.example.com   the address people use; Google sends people back here
+#   JWT_SECRET=...               signs login tokens (needed while login is on)
+#   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET   switch on "Continue with Google" (README explains)
+#   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET     let people buy credits (docs/many_users.md, section 5b)
+#
+# Staying up: every service restarts if it crashes or the computer reboots
+# (restart: unless-stopped), each has a health check, and nothing starts before
+# what it needs is healthy. Jobs live in Postgres, the queue in Redis (saved to
+# disk), files in ./data. Monitoring ports are open to this computer only.
+
+x-app: &app
+  image: cinemorph
+  env_file:
+    - path: .env        # your API keys; not needed in free mode
+      required: false
+  environment: &app-environment
+    CINEMORPH_DATA_DIR: /app/data
+    CINEMORPH_ASSETS_DIR: /app/assets
+    DATABASE_URL: postgresql://cinemorph:${POSTGRES_PASSWORD:-cinemorph}@postgres:5432/cinemorph
+    REDIS_URL: redis://redis:6379/0
+    REQUIRE_LOGIN: ${REQUIRE_LOGIN:-yes}
+    PUBLIC_URL: ${PUBLIC_URL:-http://localhost}
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  volumes:
+    - ./data:/app/data      # your jobs' files stay on your computer
+    - ./assets:/app/assets  # your font and music
+  restart: unless-stopped
+  logging: &logging
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }  # logs never fill the disk
+
+services:
+  # ── The app ──────────────────────────────────────────────────────────────
+  api:
+    <<: *app
+    build: .
+    command: python -m api.app --host 0.0.0.0 ${CINEMORPH_FLAGS:---preview}
+    deploy:
+      replicas: ${API_REPLICAS:-2}   # one Python process uses one CPU core: run several
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 15s
+      timeout: 6s
+      retries: 3
+      start_period: 30s
+
+  worker:
+    <<: *app
+    command: python -m api.worker ${CINEMORPH_FLAGS:---preview}
+    deploy:
+      replicas: ${WORKERS:-2}
+    stop_grace_period: 2m   # a stopping worker finishes its round first
+    depends_on:
+      api: { condition: service_healthy }  # the api is built first and makes the tables
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9100/metrics', timeout=5)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+
+  caddy:  # the front door: HTTPS, and it shares visitors between the api containers
+    image: caddy:2.11.9
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data   # the HTTPS certificates
+      - caddy_config:/config
+    ports:
+      - "${LISTEN:-127.0.0.1}:80:80"
+      - "${LISTEN:-127.0.0.1}:443:443"
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+    logging: *logging
+
+  # ── Storage ──────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: cinemorph
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cinemorph}
+      POSTGRES_DB: cinemorph
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cinemorph -d cinemorph"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    logging: *logging
+
+  redis:
+    image: redis:8.12-alpine
+    command: redis-server --appendonly yes   # the queue survives a restart
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    logging: *logging
+
+  # ── Monitoring ───────────────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    restart: unless-stopped
+    logging: *logging
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+    logging: *logging
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    environment:
+      JAEGER_LISTEN_HOST: 0.0.0.0  # take traces from the other containers, not only itself
+    ports:
+      - "127.0.0.1:16686:16686"
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  postgres_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:
+  caddy_data:
+  caddy_config:

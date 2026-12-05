@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: CineMorph
+    folder: CineMorph
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

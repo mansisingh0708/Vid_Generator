@@ -1,0 +1,18 @@
+# Prometheus reads every program's /metrics every 15 seconds.
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  # Docker's DNS gives one address per container, so every web server and every
+  # worker is read, however many API_REPLICAS and WORKERS there are.
+  - job_name: api
+    dns_sd_configs:
+      - names: ["api"]
+        type: A
+        port: 8000
+
+  - job_name: worker
+    dns_sd_configs:
+      - names: ["worker"]
+        type: A
+        port: 9100

@@ -1,0 +1,300 @@
+<!doctype html>
+<!--
+  The CineMorph web page. The API server sends this file, style.css and app.js
+  (api/app.py, PAGE_FOLDER), so there is nothing else to start:
+      uv run python -m api.app --preview      then open http://127.0.0.1:8000
+
+  Three screens live here, and app.js shows one of them:
+    0. #landing-screen  the front page: what CineMorph is (logged-out visitors, or #home)
+    1. #auth-screen     log in or sign up (only when the server needs a login)
+    2. #app-screen      the studio: new video on the left, the chosen video on the right
+
+  Light or dark: the <html> tag gets data-theme="light" or "dark" (app.js, setTheme).
+-->
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <script>
+    // Pick the theme before anything is drawn, so the page never flashes the wrong colours.
+    document.documentElement.dataset.theme = localStorage.getItem("theme")
+      || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07070d">
+  <title>CineMorph</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%237c5cf6'/><path d='M40 30 L72 50 L40 70 Z' fill='%23ffffff'/></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Icons (drawn once here, used with <svg><use href="#i-film"/></svg>). Line icons, 24×24. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.8 5.4L19 10l-5.2 1.6L12 17l-1.8-5.4L5 10l5.2-1.6z"/><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M7.5 3v18M16.5 3v18M3 8h4.5M3 12h18M3 16h4.5M16.5 8H21M16.5 16H21"/></symbol>
+  <symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="4" width="7.5" height="7" rx="1.5"/><rect x="13.5" y="4" width="7.5" height="7" rx="1.5"/><rect x="3" y="14" width="7.5" height="6" rx="1.5"/><rect x="13.5" y="14" width="7.5" height="6" rx="1.5"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M18.5 10.5v.5a6.5 6.5 0 0 1-13 0v-.5M12 17.5v4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></symbol>
+  <symbol id="i-captions" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M6.5 15h4M13 15h4.5M6.5 11h7.5M16.5 11h1"/></symbol>
+  <symbol id="i-coins" viewBox="0 0 24 24"><circle cx="9" cy="9" r="6"/><path d="M15.6 9.6A6 6 0 1 1 9.6 15.6M9 6.5v5M7 8.5h3.5"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a6.8 6.8 0 0 0 10.5 10.5z"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></symbol>
+</svg>
+
+<!-- ── 0. The front page ──────────────────────────────────────────────── -->
+<div id="landing-screen" class="landing" hidden>
+  <header class="topbar">
+    <a class="brand" href="#home"><span class="logo"><svg><use href="#i-sparkles"/></svg></span><span>Cine<span class="grad">Morph</span></span></a>
+    <nav class="topnav">
+      <a href="#features">Features</a><a href="#how">How it works</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a>
+    </nav>
+    <div class="topbar-actions">
+      <button type="button" class="icon-btn theme-toggle" onclick="toggleTheme()" title="Light or dark">
+        <svg class="when-dark"><use href="#i-sun"/></svg><svg class="when-light"><use href="#i-moon"/></svg></button>
+      <button type="button" class="btn text" onclick="enter('login')">Sign in</button>
+      <button type="button" class="btn primary" onclick="enter('signup')">Get started</button>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="hero-text">
+      <span class="badge"><svg><use href="#i-sparkles"/></svg>An AI film studio, with you as the director</span>
+      <h1>Every idea,<br><span class="grad">filmed your way.</span></h1>
+      <p class="lead">Type one sentence. CineMorph plans the scenes, paints the pictures, shoots the clips and
+        records the narration, then stops three times so you decide what stays.</p>
+      <div class="hero-actions">
+        <button type="button" class="btn primary big" onclick="enter('signup')">Start creating
+          <svg><use href="#i-arrow"/></svg></button>
+        <a class="btn ghost big" href="#how">See how it works</a>
+      </div>
+      <p class="tiny muted">Pay as you go · 100 credits for ₹99 · UPI, cards or net banking</p>
+    </div>
+
+    <div class="hero-visual">
+      <!-- A real CineMorph film (job 53a24fe4f44e), made smaller for the web, picture only (no voice). -->
+      <div class="hero-frame">
+        <video id="hero-video" src="assets/hero.mp4" poster="assets/hero.jpg" autoplay muted loop playsinline
+          preload="auto" aria-label="A CineMorph film: a red fox on a misty autumn forest path"></video>
+        <div class="filmstrip-mini">
+          <img src="assets/scene-1.jpg" alt=""><img src="assets/scene-2.jpg" alt=""><img src="assets/scene-3.jpg" alt="">
+        </div>
+      </div>
+      <div class="float-chip top"><span class="chip-icon"><svg><use href="#i-sparkles"/></svg></span>Director planning 4 scenes…</div>
+      <div class="float-chip bottom"><span class="chip-icon ok"><svg><use href="#i-check"/></svg></span>
+        <span><strong>Scene 2 approved</strong><small>5 s clip · narration ready</small></span></div>
+    </div>
+  </section>
+
+  <section id="features" class="section">
+    <p class="eyebrow">Features</p>
+    <h2 class="section-title">One sentence.<br>A finished film.</h2>
+    <p class="lead">Stop juggling an image app, a video app, a voice app and an editor. CineMorph does the
+      making; you do the deciding.</p>
+    <div class="feature-grid">
+      <article class="feature"><span class="tile"><svg><use href="#i-board"/></svg></span>
+        <h3>A storyboard first</h3><p>Every scene, its length and its look, written out for you to approve before anything is made.</p></article>
+      <article class="feature"><span class="tile"><svg><use href="#i-film"/></svg></span>
+        <h3>Real moving clips</h3><p>Action scenes become 5-second video clips; calm ones become still pictures with a slow, filmic zoom.</p></article>
+      <article class="feature"><span class="tile"><svg><use href="#i-mic"/></svg></span>
+        <h3>Narration you control</h3><p>A natural voice reads the script. Change any line in your own words; only that line is recorded again.</p></article>
+      <article class="feature"><span class="tile"><svg><use href="#i-check"/></svg></span>
+        <h3>Three human checkpoints</h3><p>The plan, every scene, then the final cut. Nothing moves on until you say so.</p></article>
+      <article class="feature"><span class="tile"><svg><use href="#i-captions"/></svg></span>
+        <h3>Subtitles and editing</h3><p>Timed subtitles, crossfades and voice are put together for you. Adjust them in plain words.</p></article>
+      <article class="feature"><span class="tile"><svg><use href="#i-coins"/></svg></span>
+        <h3>Pay as you go</h3><p>4 credits a video, and 16 more for each moving clip. You choose how many clips, from none to four.</p></article>
+    </div>
+  </section>
+
+  <section id="how" class="section">
+    <p class="eyebrow">How it works</p>
+    <h2 class="section-title">Three stops.<br><span class="grad">You approve each one.</span></h2>
+    <div class="steps">
+      <div class="step"><span class="step-num">01</span><h3>Approve the plan</h3>
+        <p>Read the scenes and the style. Ask for changes in your own words, or approve.</p></div>
+      <div class="step"><span class="step-num">02</span><h3>Check every scene</h3>
+        <p>Look at each picture and clip and listen to the narration. Redo or rewrite any of them.</p></div>
+      <div class="step"><span class="step-num">03</span><h3>Watch your film</h3>
+        <p>Edited with voice and subtitles. Adjust it, then download it in 16:9.</p></div>
+    </div>
+  </section>
+
+  <section id="pricing" class="section">
+    <p class="eyebrow">Pricing</p>
+    <h2 class="section-title">Pay only for<br>what you make.</h2>
+    <!-- The packs are CREDIT_PACKS in shared/config.py: keep these in step with it. -->
+    <div class="price-grid">
+      <div class="price-card"><h3>How credits work</h3><p class="price">4 + 16</p><p class="muted">4 credits for every video, plus 16 for each moving clip in it. Pictures, voice and editing are included.</p>
+        <button type="button" class="btn ghost wide" onclick="enter('signup')">Create an account</button></div>
+      <div class="price-card featured"><span class="badge small">Most chosen</span><h3>Starter</h3><p class="price">₹99</p>
+        <p class="muted">100 credits: 25 videos of still pictures, or 5 with one moving clip each.</p>
+        <button type="button" class="btn primary wide" onclick="enter('signup')">Get started</button></div>
+      <div class="price-card"><h3>Creator</h3><p class="price">₹449</p><p class="muted">500 credits: 125 videos of still pictures, or 25 with one clip each.</p>
+        <button type="button" class="btn ghost wide" onclick="enter('signup')">Get started</button></div>
+    </div>
+  </section>
+
+  <section id="faq" class="section narrow">
+    <p class="eyebrow">FAQ</p>
+    <h2 class="section-title">Questions, answered.</h2>
+    <details class="faq"><summary>How long can a video be?</summary><p>From 5 to 60 seconds, in 16:9.</p></details>
+    <details class="faq"><summary>What costs credits?</summary><p>Every video costs 4 credits, and each 5-second moving clip in it 16 more. A video of still pictures only costs just the 4. If your idea is refused before anything is made, the 4 credits come back.</p></details>
+    <details class="faq"><summary>Can I change what the narrator says?</summary><p>Yes. Edit any line on the scenes page or after the final cut. Only the changed lines are recorded again.</p></details>
+    <details class="faq"><summary>How do I pay?</summary><p>Through Razorpay: UPI, cards or net banking. We never see your card or UPI details.</p></details>
+  </section>
+
+  <section class="section">
+    <div class="cta">
+      <h2>Your first film is one sentence away.</h2>
+      <button type="button" class="btn light big" onclick="enter('signup')">Start creating <svg><use href="#i-arrow"/></svg></button>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span class="brand small"><span class="logo"><svg><use href="#i-sparkles"/></svg></span>CineMorph</span>
+    <span class="muted tiny">Made with a human in the loop.</span>
+  </footer>
+</div>
+
+<!-- ── 1. Log in / sign up ─────────────────────────────────────────────── -->
+<div id="auth-screen" class="auth" hidden>
+  <section class="auth-story">
+    <div class="filmstrip" aria-hidden="true"></div>
+    <a class="brand" href="#home" onclick="showLanding(); return false;"><span class="logo"><svg><use href="#i-sparkles"/></svg></span>CineMorph</a>
+    <h1>Describe it.<br>Review it.<br><span class="grad">Watch it.</span></h1>
+    <p class="lead">An AI film studio that stops three times to ask what you think.</p>
+    <ol class="story-steps">
+      <li><b>1</b><span>Approve the <strong>plan</strong></span></li>
+      <li><b>2</b><span>Check every <strong>scene</strong></span></li>
+      <li><b>3</b><span>Enjoy the <strong>final video</strong></span></li>
+    </ol>
+  </section>
+
+  <section class="auth-side">
+    <div class="card auth-card">
+      <div id="auth-banner" class="banner" hidden></div>
+
+      <!-- Email and password (or Google): either way, straight into the studio -->
+      <div id="auth-start">
+        <div class="tabs" role="tablist">
+          <button type="button" id="tab-login" class="tab active" onclick="showAuthTab('login')">Log in</button>
+          <button type="button" id="tab-signup" class="tab" onclick="showAuthTab('signup')">Create account</button>
+        </div>
+
+        <a id="google-button" class="btn google wide" href="/api/auth/google" hidden>
+          <svg viewBox="0 0 48 48" width="18" height="18" aria-hidden="true">
+            <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.4 30.2 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.8 6C12.3 13.6 17.6 9.5 24 9.5z"/>
+            <path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 7l7.2 5.6c4.2-3.9 7.1-9.7 7.1-17.1z"/>
+            <path fill="#FBBC05" d="M10.4 28.7c-.5-1.4-.8-3-.8-4.7s.3-3.2.8-4.7l-7.8-6C1 16.5 0 20.1 0 24s1 7.5 2.6 10.7l7.8-6z"/>
+            <path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.2-5.6c-2 1.4-4.7 2.3-8.7 2.3-6.4 0-11.7-4.1-13.6-9.8l-7.8 6C6.6 42.6 14.6 48 24 48z"/>
+          </svg>
+          Continue with Google
+        </a>
+        <div id="google-divider" class="divider" hidden><span>or with email</span></div>
+
+        <form id="auth-form" onsubmit="return submitAuth(event)">
+          <label id="name-field" hidden>Your name
+            <input id="auth-name" autocomplete="name" maxlength="60" placeholder="Sam">
+          </label>
+          <label>Email
+            <input id="auth-email" type="email" required autocomplete="email" placeholder="you@example.com">
+          </label>
+          <label>Password
+            <input id="auth-password" type="password" required minlength="8" autocomplete="current-password"
+                   placeholder="At least 8 characters">
+          </label>
+          <button id="auth-submit" class="btn primary wide">Log in</button>
+        </form>
+      </div>
+    </div>
+    <p class="tiny muted center">By continuing you agree to use CineMorph kindly.</p>
+  </section>
+</div>
+
+<!-- ── 2. The studio ───────────────────────────────────────────────────── -->
+<div id="app-screen" class="studio" hidden>
+  <aside class="sidebar">
+    <div class="sidebar-top">
+      <a class="brand" href="#home"><span class="logo"><svg><use href="#i-sparkles"/></svg></span>CineMorph</a>
+      <span class="sidebar-buttons">
+        <button type="button" class="icon-btn theme-toggle" onclick="toggleTheme()" title="Light or dark">
+          <svg class="when-dark"><use href="#i-sun"/></svg><svg class="when-light"><use href="#i-moon"/></svg></button>
+        <button type="button" class="icon-btn" onclick="setSidebarHidden(true)" title="Hide the sidebar">«</button>
+      </span>
+    </div>
+    <div class="resizer" title="Drag to make the sidebar wider or narrower. Double-click: normal size."
+         onmousedown="startResize(event)" ondblclick="setSidebarWidth(330)"></div>
+
+    <!-- New video. Clips and style are radio buttons drawn as pills (style.css: .segmented, .style-grid). -->
+    <form class="card new-video" onsubmit="return createJob(event)">
+      <h3>New video</h3>
+      <textarea id="new-prompt" rows="4" maxlength="2000" required
+                placeholder="Describe your video: a story, a scene or a topic. E.g. a fox exploring an autumn forest at dawn"></textarea>
+
+      <div class="form-row">
+        <div class="row-head"><label for="new-seconds">Length</label><output id="seconds-out" class="value-pill">15 s</output></div>
+        <input id="new-seconds" class="slider" type="range" min="5" max="60" step="5" value="15" oninput="updateNewVideoHints()">
+        <div class="slider-ends"><span>5 s</span><span>60 s</span></div>
+      </div>
+
+      <div class="form-row">
+        <div class="row-head"><span class="form-label">Video clips</span></div>
+        <div class="segmented" role="radiogroup" aria-label="Video clips">
+          <label><input type="radio" name="clips" value="0" onchange="updateNewVideoHints()"><span>None</span></label>
+          <label><input type="radio" name="clips" value="1" checked onchange="updateNewVideoHints()"><span>1</span></label>
+          <label><input type="radio" name="clips" value="2" onchange="updateNewVideoHints()"><span>2</span></label>
+          <label><input type="radio" name="clips" value="3" onchange="updateNewVideoHints()"><span>3</span></label>
+          <label><input type="radio" name="clips" value="4" onchange="updateNewVideoHints()"><span>4</span></label>
+        </div>
+        <p id="clips-hint" class="hint">The other scenes are still pictures with a gentle zoom.</p>
+      </div>
+
+      <div class="form-row">
+        <div class="row-head"><span class="form-label">Style</span></div>
+        <div class="style-grid" role="radiogroup" aria-label="Style">
+          <label><input type="radio" name="style" value="Cinematic" checked><span><i class="swatch cinematic"></i>Cinematic</span></label>
+          <label><input type="radio" name="style" value="Anime"><span><i class="swatch anime"></i>Anime</span></label>
+          <label><input type="radio" name="style" value="Watercolour"><span><i class="swatch watercolour"></i>Watercolour</span></label>
+          <label><input type="radio" name="style" value="Documentary"><span><i class="swatch documentary"></i>Documentary</span></label>
+          <label><input type="radio" name="style" value="3D animation"><span><i class="swatch animation"></i>3D animation</span></label>
+          <label><input type="radio" name="style" value="Vintage film"><span><i class="swatch vintage"></i>Vintage film</span></label>
+        </div>
+      </div>
+
+      <p id="cost-hint" class="cost-line" hidden><svg><use href="#i-coins"/></svg><span id="cost-words"></span></p>
+      <button class="btn primary wide big"><svg><use href="#i-sparkles"/></svg>Generate video</button>
+    </form>
+
+    <h4 class="list-title">Your videos</h4>
+    <input id="history-search" class="search" type="search" placeholder="Search your videos" oninput="drawList()">
+    <nav id="job-list" class="job-list"></nav>
+
+    <div id="me-box" class="me"></div>
+  </aside>
+
+  <main id="main" class="main"></main>
+  <button type="button" id="show-sidebar" class="icon-btn floating" onclick="setSidebarHidden(false)"
+          title="Show the sidebar">»</button>
+</div>
+
+<!-- ── 3. Buying credits (app.js, openShop) ─────────────────────────────── -->
+<div id="shop" class="modal-backdrop" hidden onclick="if (event.target === this) closeShop()">
+  <div class="card modal" role="dialog" aria-labelledby="shop-title">
+    <button type="button" class="icon-btn modal-close" onclick="closeShop()" title="Close">×</button>
+    <h2 id="shop-title">Buy credits</h2>
+    <p id="shop-balance" class="muted"></p>
+    <div id="shop-packs" class="packs"></div>
+    <p class="tiny muted">Every video uses 4 credits, and each 5-second moving clip 16 more.
+      Payments go through Razorpay (UPI, cards, net banking); we never see your card or UPI details.</p>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<noscript><p class="center">CineMorph needs JavaScript switched on.</p></noscript>
+<script src="app.js"></script>
+</body>
+</html>

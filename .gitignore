@@ -1,0 +1,30 @@
+# Secrets
+.env
+
+# Runtime data (generated media, job database)
+data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Dummy files waiting to be deleted
+_to_delete/
+
+# Other secret files and local tool settings
+.env.*
+!.env.example
+.claude/
+.vscode/
+
+# Personal notes and dev-only tools: kept on this computer, not shared
+CLAUDE.md
+PROGRESS.md
+architecture.txt
+docs/
+scripts/*
+!scripts/__init__.py
+!scripts/add_user.py
+!scripts/check_keys.py

@@ -58,7 +58,8 @@ class VideoMaker(SignedIn):
     @task
     def make_a_video(self):
         started = time.perf_counter()
-        response = self.client.post("/jobs", json={"prompt": "a fox in an autumn forest", "seconds": 15},
+        response = self.client.post("/jobs", json={"prompt": "a fox in an autumn forest", "seconds": 15,
+                                                   "auto": False},  # stop at all three reviews
                                     name="/jobs [new]")
         if response.status_code != 201:
             return

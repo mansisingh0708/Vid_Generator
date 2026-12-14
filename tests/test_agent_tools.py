@@ -5,6 +5,7 @@ import shutil
 import pytest
 
 from agent import reviews
+from agent.director import run_round
 from agent.tools import WAIT_FOR_USER, ToolError, VideoTools
 from core.media.fake_providers import FakeImages, FakePlanner, FakeVideos, FakeVoice
 from core.pipeline import Services, load_job, save_job
@@ -117,6 +118,55 @@ def test_plan_changes_go_back_to_the_planner(setup):
     job = load_job(jobs_dir, job_id)
     assert job.status == JobStatus.PLANNING and job.feedback is None
     tools.request_user_review(job_id, "plan")
+
+
+def test_the_status_says_planning_while_the_plan_is_being_made(setup):
+    tools, job_id, planner, jobs_dir = setup
+    generate, seen = planner.generate, set()
+
+    def look_at_the_status(*args, **kwargs):
+        seen.add(load_job(jobs_dir, job_id).status)
+        return generate(*args, **kwargs)
+
+    planner.generate = look_at_the_status
+    tools.plan_storyboard(job_id)
+    assert seen == {JobStatus.PLANNING}
+
+
+def test_an_auto_job_goes_straight_from_the_plan_to_the_script(setup):
+    tools, _, _, jobs_dir = setup
+    job = Job(prompt="a fox", options=JobOptions(max_video_scenes=1, budget_credits=16, auto=True))
+    save_job(job, jobs_dir)
+    assert "Next: write_script" in tools.plan_storyboard(job.id)
+    job = load_job(jobs_dir, job.id)
+    assert job.status == JobStatus.SCRIPTING and job.plan
+
+
+@pytest.mark.parametrize("replanning", [False, True])
+def test_planning_that_stopped_half_way_can_be_resumed(setup, replanning):
+    """The AI service was down, or the server restarted: Resume makes the plan again."""
+    tools, job_id, planner, jobs_dir = setup
+    if replanning:
+        tools.plan_storyboard(job_id)
+        tools.request_user_review(job_id, "plan")
+        reviews.change_plan(jobs_dir, job_id, "make it night time", planner)
+    generate = planner.generate
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the AI service is down")
+
+    planner.generate = broken
+    with pytest.raises(RuntimeError):
+        tools.plan_storyboard(job_id)
+    tools.pause_for_user(job_id, "the AI service is down")
+    job = load_job(jobs_dir, job_id)
+    assert job.status == JobStatus.NEEDS_INPUT and job.resume_status == JobStatus.PLANNING
+
+    planner.generate = generate
+    tools.resume(job_id)
+    run_round(tools, job_id)
+    job = load_job(jobs_dir, job_id)
+    assert job.status == JobStatus.AWAITING_PLAN_REVIEW and job.plan and job.feedback is None
 
 
 def test_a_refused_idea_ends_the_job_with_the_reason(setup):

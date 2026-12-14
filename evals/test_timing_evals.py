@@ -30,7 +30,7 @@ class SlowVoice:
     def __init__(self, slots: list[float]):
         self.slots = list(slots)
 
-    def speak(self, text: str, voice: str) -> tuple[bytes, int]:
+    def speak(self, text: str, voice: str, style: str | None = None) -> tuple[bytes, int]:
         rate = 24000
         samples = round(self.slots.pop(0) * 1.05 * rate)
         return np.full(samples, 3000, dtype=np.int16).tobytes(), rate

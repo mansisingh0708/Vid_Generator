@@ -1,28 +1,28 @@
-"""The director: the AI that decides which tool to call next, until the user is needed.
+"""The director: runs the 7 tools in a fixed order until the user is needed.
 
-    notes = run_round(tools, job_id, llm)
+    notes = run_round(tools, job_id)
 
-It is built with LangGraph. One "round" (everything the agent does between two
+No AI picks the next tool: ``usual_next_step`` looks at the saved job and returns it. (An AI
+used to pick, but the order is fixed, so it only added cost, waiting and wrong choices.) The AI
+still does the creative work inside the tools: the plan, script, voice and pictures.
+
+It is built with LangGraph. One "round" (everything the director does between two
 answers from the user) is this small graph:
 
     START ──► choose ──► act ──┬──► choose          (more work to do)
                 │              ├──► wait_for_user ──► END   (a tool asked for the user)
                 │              └──► END             (stuck: 3 mistakes in a row)
-                └──► END                            (job finished, too many steps, or a bad answer)
+                └──► END                            (job finished, too many steps, or a scene keeps failing)
 
-* choose        The AI reads a short summary of the job and picks ONE tool (a NextStep).
-                The summary names the usual next step. If the AI's last choice was
-                refused, the AI is not asked: the usual next step is taken instead.
-* act           The code runs that tool. If the tool refuses ("not now, do X first"),
-                the refusal is noted and the AI reads it on its next turn.
+* choose        Reads the saved job and finds the next step in the fixed order.
+* act           Runs that tool. If the tool refuses or fails, the reason is noted and
+                the order is asked again.
 * wait_for_user The human-in-the-loop pause. The round ends; the job waits in the
-                SQLite job store until the user answers, then a new round starts.
+                job store until the user answers, then a new round starts.
 
-The agent only chooses the order. agent/tools.py decides whether a call is
-allowed, so a wrong choice gives an error, never a skipped review or an
-unplanned purchase. A small AI model (gpt-5-nano) sometimes repeats the same
-wrong choice, so after a refusal the usual order decides (see usual_next_step). Between rounds, the job record in the job store
-is the graph's memory, so LangGraph's own checkpointer is not needed.
+agent/tools.py still checks every call ("is this allowed now?"), so a mistake in the
+order gives an error, never a skipped review or an unplanned purchase. Between rounds, the
+job record in the job store is the graph's memory, so LangGraph's own checkpointer is not needed.
 """
 
 import time
@@ -32,19 +32,18 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
 from agent.tools import WAIT_FOR_USER, ToolError, VideoTools
-from core.llm import LLM, LLMBadOutput, load_prompt
 from core.pipeline import load_job
 from shared import metrics
 from shared.schemas import FINAL_STATUSES, Job, JobStatus, SceneStatus
 from shared.telemetry import tracer
 
-MAX_STEPS = 25       # a whole round is ~10 steps; this only stops a loop
-MAX_MISTAKES = 3     # tool calls in a row that don't work: the agent is stuck, so stop
-CHOICE_TRIES = 3     # ask the AI again when its answer cannot be read, at most this often
+MAX_STEPS = 60       # a round is the number of scenes (at most 30, in a 60 s video) + 6; this only stops a loop
+MAX_MISTAKES = 3     # tool calls in a row that don't work: the director is stuck, so stop
 MAX_SCENE_TRIES = 3  # a scene that failed after this many starts in one round: stop and tell the person
 
+
 class NextStep(BaseModel):
-    """What the AI fills in each turn."""
+    """One step of the fixed order: which tool to run, and why."""
 
     tool: Literal[
         "plan_storyboard", "write_script", "generate_image", "generate_video",
@@ -60,19 +59,18 @@ class RoundState(TypedDict):
 
     job_id: str
     notes: list[str]        # what happened, one line per step
-    step: NextStep | None   # the AI's latest choice (None: nothing more to do)
-    steps: int              # how many choices the AI has made this round
+    step: NextStep | None   # the step to run now (None: nothing more to do)
+    steps: int              # how many steps were chosen this round
     mistakes: int           # tool calls in a row that did not work
     waiting: bool           # True when a tool asked for the user
     tried: list[str]        # every tool called this round, e.g. "generate_image(2)"
 
 
-def build_round_graph(tools: VideoTools, llm: LLM, say=lambda note: None):
-    """Make the graph for one round. ``llm`` is the AI that chooses (or the free SimpleDirector)."""
-    system = load_prompt("director")
+def build_round_graph(tools: VideoTools, say=lambda note: None):
+    """Make the graph for one round. ``say`` is called with each note (e.g. ``print``)."""
 
     def choose(state: RoundState) -> dict:
-        """Node: ask the AI for the next tool."""
+        """Node: find the next tool in the fixed order."""
         job = load_job(tools.jobs_dir, state["job_id"])
         if job.status in FINAL_STATUSES:
             return {"step": None}
@@ -81,28 +79,20 @@ def build_round_graph(tools: VideoTools, llm: LLM, say=lambda note: None):
         failing = keeps_failing(job, state["notes"])
         if failing:  # trying the same thing again would only fail again (e.g. the picture service refuses it)
             return {"step": None, "notes": state["notes"] + [failing]}
-        usual = usual_next_step(job, state["tried"])
-        if state["mistakes"] > 0:
-            # The AI's last choice was refused. Asking it again often gives the same wrong
-            # answer, so this time the usual order decides.
-            return {"step": usual, "steps": state["steps"] + 1}
-
-        message = job_summary(job) + f"\nUsual next step: {_name(usual)} ({usual.why})" + _last_steps(state["notes"])
-        for attempt in range(1, CHOICE_TRIES + 1):  # an odd answer now and then is no reason to stop
-            try:
-                step = llm.generate(system, message, NextStep)
-                return {"step": step, "steps": state["steps"] + 1}
-            except LLMBadOutput as error:
-                if attempt == CHOICE_TRIES:
-                    return {"step": None, "notes": state["notes"] + [f"The director's answer was unusable: {error}"]}
+        return {"step": usual_next_step(job, state["tried"]), "steps": state["steps"] + 1}
 
     def act(state: RoundState) -> dict:
         """Node: run the chosen tool, and note what happened."""
         step = state["step"]
         try:
             result = _call(tools, state["job_id"], step)
-        except ToolError as error:
-            # Not a failure: the tool explains the right next move, and the AI reads it next turn.
+        except Exception as error:
+            # A ToolError means the tool said "not now" and why. Any other error (a service failed,
+            # a file was missing) is noted the same way, so one broken step never ends the round:
+            # the fixed order tries again, and only MAX_MISTAKES in a row stop it, with the error
+            # kept for the user.
+            if not isinstance(error, ToolError):
+                tools.note_error(state["job_id"], f"{_name(step)} failed: {error}")
             note = f"{_name(step)} -> {error}"
             say(note)
             notes = state["notes"] + [note]
@@ -145,9 +135,9 @@ def build_round_graph(tools: VideoTools, llm: LLM, say=lambda note: None):
     return graph.compile()
 
 
-def run_round(tools: VideoTools, job_id: str, llm: LLM, say=lambda note: None) -> list[str]:
+def run_round(tools: VideoTools, job_id: str, say=lambda note: None) -> list[str]:
     """Work until the user is needed. Returns what happened, one line per step."""
-    graph = build_round_graph(tools, llm, say)
+    graph = build_round_graph(tools, say)
     start: RoundState = {"job_id": job_id, "notes": [], "step": None, "steps": 0, "mistakes": 0, "waiting": False,
                          "tried": []}
     # Each turn is two graph steps (choose + act), so allow a little more than twice MAX_STEPS.
@@ -155,34 +145,18 @@ def run_round(tools: VideoTools, job_id: str, llm: LLM, say=lambda note: None) -
     return end["notes"]
 
 
-class SimpleDirector:
-    """A stand-in for the AI that just follows the usual order. Free, and used for
-    placeholder runs. It has the same ``generate`` method, so ``run_round`` can't tell them apart."""
-
-    def __init__(self, jobs_dir, job_id: str):
-        self.jobs_dir = jobs_dir
-        self.job_id = job_id
-        self.started: set[str] = set()  # background work does not show on the job at once
-
-    def generate(self, system: str, user: str, schema: type[NextStep]) -> NextStep:
-        job = load_job(self.jobs_dir, self.job_id)
-        step = usual_next_step(job, self.started)
-        self.started.add(_name(step))
-        return step
-
-
 def usual_next_step(job: Job, started) -> NextStep:
-    """The next tool in the usual order (the order prompts/director.md describes).
+    """The next tool in the fixed order, from what the saved job already has. No AI is asked.
     ``started``: the tools already called this round, like "generate_image(2)". Scenes and
     the voice are made in the background, so the job does not show them as started at once."""
     if job.plan is None:
         return NextStep(tool="plan_storyboard", why="no plan yet")
-    if job.status == JobStatus.AWAITING_PLAN_REVIEW and job.feedback:
+    if job.status in (JobStatus.AWAITING_PLAN_REVIEW, JobStatus.PLANNING) and job.feedback:
         return NextStep(tool="plan_storyboard", why="the user asked for plan changes")
-    if job.status == JobStatus.PLANNING:
+    if job.status == JobStatus.PLANNING:  # only jobs that stop for a plan review (not "auto")
         return NextStep(tool="request_user_review", review="plan", why="the plan is ready")
     if job.status == JobStatus.SCRIPTING:
-        return NextStep(tool="write_script", why="the user approved the plan")
+        return NextStep(tool="write_script", why="the plan is ready")
     if job.status == JobStatus.GENERATING:
         if job.voice_file is None and "synthesize_voice" not in started:
             return NextStep(tool="synthesize_voice", why="the voice is not made")
@@ -217,47 +191,14 @@ def keeps_failing(job: Job, notes: list[str]) -> str | None:
     return None
 
 
-def job_summary(job: Job) -> str:
-    """The short description of where the job stands, written fresh each turn."""
-    lines = [
-        f'Job {job.id}: "{job.prompt}"',
-        f"Status: {job.status}",
-        f"Credits: {job.credits_spent:g} spent, {job.credits_left:g} left",
-    ]
-    if job.feedback:
-        lines.append(f'The user asked for these plan changes: "{job.feedback}"')
-    if job.plan:
-        lines.append("Scenes:")
-        for segment in job.plan.segments:
-            scene = job.scene(segment.index)
-            note = f"  {segment.index}. {segment.type.value} {segment.duration:g}s — {scene.status.value}"
-            if scene.status == SceneStatus.REJECTED and scene.feedback:
-                note += f' — the user asked for: "{scene.feedback}"'
-            lines.append(note)
-    lines.append(f"Script: {'written' if job.script else 'not written'}")
-    lines.append(f"Voice: {'ready' if job.voice_file else 'not made'}")
-    lines.append(f"Final videos so far: {len(job.final_videos)}")
-    if job.needs_render:
-        lines.append("The video must be rendered again (call render_final_video).")
-    if job.last_error:
-        lines.append(f"Last error: {job.last_error}")
-    return "\n".join(lines)
-
-
-def _last_steps(notes: list[str], keep: int = 6) -> str:
-    if not notes:
-        return "\n\nYou have not called any tool yet for this round."
-    return "\n\nWhat you did this round (oldest first):\n" + "\n".join(f"- {note}" for note in notes[-keep:])
-
-
 def _call(tools: VideoTools, job_id: str, step: NextStep) -> str:
-    """Run the tool the AI chose, timing it for the dashboard and the trace."""
+    """Run the chosen tool, timing it for the dashboard and the trace."""
     started, outcome = time.perf_counter(), "ok"
     try:
         with tracer.start_as_current_span(f"tool {_name(step)}"):
             return _run_tool(tools, job_id, step)
     except ToolError:
-        outcome = "refused"  # the tool said "not now"; the AI reads why and tries something else
+        outcome = "refused"  # the tool said "not now", and why
         raise
     except Exception:
         outcome = "error"

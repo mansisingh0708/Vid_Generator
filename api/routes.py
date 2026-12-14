@@ -2,7 +2,9 @@
 at http://127.0.0.1:8000/docs while the server runs. Every job route starts
 with /api (left out below to keep the list short):
 
-    POST /jobs                    start a job: {"prompt": "...", "seconds": 15, "video_clips": 1}
+    POST /jobs                    start a job: {"prompt": "...", "seconds": 15, "video_clips": 1,
+                                  "video_type": "advert", "font": "Poppins"}. It goes straight to the
+                                  finished video ({"auto": false}: stop for reviews 1 and 2 as well)
     GET  /jobs                    your jobs, newest first
     GET  /jobs/{id}               one job, and whether the director is working on it
     POST /jobs/{id}/plan          review 1: {} approves, {"changes": "..."} asks for a new plan
@@ -11,6 +13,10 @@ with /api (left out below to keep the list short):
                                    {"clips": [3]} makes picture scene 3 a moving clip, paid)
                                   (after 3 rounds: {"stills": [2]} shows scene 2 as a still picture)
     POST /jobs/{id}/final         review 3: the user is happy, the job is done
+    POST /jobs/{id}/change        review 3: any changes at once, scene by scene and for the whole video:
+                                  {"changes": {"2": "a red jar"}, "narration_notes": {"3": "more excited"},
+                                   "speeds": {"3": 1.2}, "clips": [4], "stills": [2],
+                                   "settings": {"fast_paced": true, "motion": "zoom_in", ...}}
     POST /jobs/{id}/adjust        review 3: render again, e.g. {"font_size": 60}
     POST /jobs/{id}/adjust-text   review 3: the same in words, {"request": "bigger subtitles"}
     POST /jobs/{id}/redo          review 3: {"changes": {"2": "looks odd"}} makes those scenes again
@@ -48,16 +54,18 @@ from sqlalchemy import text
 from agent import reviews
 from agent.tools import ToolError
 from api.auth import current_account
+from api.problems import explain, friendly_conflict
 from api.runner import JobRunner
-from core.llm import LLMBadOutput
-from core.planning.guardrails import GuardrailFailed, InputRejected
+from core.llm import SERVICE_ERRORS, LLMBadOutput
+from core.planning.guardrails import MAX_INPUT_CHARS, GuardrailFailed, InputRejected, word_range
 from shared import metrics
-from shared.config import CREDITS_PER_JOB, CREDITS_PER_VIDEO, MAX_QUEUE_LENGTH
+from shared.config import CREDITS_PER_JOB, CREDITS_PER_VIDEO, MAX_QUEUE_LENGTH, get_settings
 from shared.database import open_session
 from shared.events import EventLog
 from shared.job_store import delete_job, editing_job, job_summaries, load_job, save_job
 from shared.paths import JobPaths
-from shared.schemas import AspectRatio, Job, JobOptions, JobStatus, RenderSettings
+from core.render.renderer import FONT_FILES, music_preview
+from shared.schemas import FONTS, MUSIC_STYLES, AspectRatio, Job, JobOptions, JobStatus, RenderSettings
 from shared.accounts import Account, give_credits, take_credits
 
 SERVED_FOLDERS = ("media", "audio", "output")  # never job records or logs
@@ -85,10 +93,13 @@ public = APIRouter()                                      # /health and /metrics
 
 
 class NewJob(BaseModel):
-    prompt: str = Field(min_length=1, max_length=2000)
+    prompt: str = Field(min_length=1, max_length=MAX_INPUT_CHARS)  # the same limit as the idea check
     seconds: int = Field(15, ge=5, le=60)
     video_clips: int = Field(1, ge=0, le=4)  # each one is a paid clip in real mode; 0: still pictures only
     style: str = Field("Cinematic", max_length=50)
+    video_type: Literal["advert", "story"] = "advert"  # an advert: fast, energetic, sells the product
+    font: Literal[FONTS] = "Poppins"  # the subtitle font (can be changed at review 3)
+    auto: bool = True  # straight to the finished video; False: the user also checks the plan and the scenes
 
 
 class PlanAnswer(BaseModel):
@@ -101,6 +112,13 @@ class ScenesAnswer(BaseModel):
     narration: dict[int, str] = Field(default_factory=dict)  # scene number -> the user's own words
     narration_notes: dict[int, str] = Field(default_factory=dict)  # scene number -> "calmer": the AI rewrites it
     clips: list[int] = Field(default_factory=list)  # picture scenes to make moving clips (each one is paid)
+
+
+class FinalChanges(ScenesAnswer):
+    """Review 3: the same boxes as review 2, plus a pace for each line and the whole video's settings."""
+
+    speeds: dict[int, float] = Field(default_factory=dict)  # scene number -> 0.8 (slower) to 1.3 (faster)
+    settings: RenderSettings | None = None  # font, subtitles, transitions, zoom, fast-paced
 
 
 class NarrationEdit(BaseModel):
@@ -127,13 +145,18 @@ def create_job(body: NewJob, request: Request) -> dict:
         raise HTTPException(503, "The server is very busy. Please try again in a minute.",
                             headers={"Retry-After": "60"})
 
-    job = Job(prompt=body.prompt.strip(), owner=user.email if user else None, options=JobOptions(
-        duration_seconds=body.seconds,
-        style_preset=body.style,
-        aspect_ratio=AspectRatio.LANDSCAPE,  # Seedance always makes 16:9
-        max_video_scenes=body.video_clips,
-        budget_credits=body.video_clips * CREDITS_PER_VIDEO,
-    ))
+    advert = body.video_type == "advert"
+    job = Job(prompt=body.prompt.strip(), owner=user.email if user else None,
+              render_settings=RenderSettings(font=body.font, fast_paced=advert),  # an advert is fast-paced
+              options=JobOptions(
+                  duration_seconds=body.seconds,
+                  video_type=body.video_type,
+                  style_preset=body.style,
+                  aspect_ratio=AspectRatio.LANDSCAPE,  # Seedance always makes 16:9
+                  max_video_scenes=body.video_clips,
+                  budget_credits=body.video_clips * CREDITS_PER_VIDEO,
+                  auto=body.auto,
+              ))
     try:
         runner.services(job)  # in free mode, checks there is a placeholder plan for this length
     except ValueError as error:
@@ -188,15 +211,29 @@ def answer_scenes(job_id: str, body: ScenesAnswer, request: Request) -> dict:
     llm = runner.services(_idle(request, job_id)).llm
     changes = {scene: note for scene, note in body.changes.items() if note.strip()}
     notes = {scene: note for scene, note in body.narration_notes.items() if note.strip()}
-    user = _user(request)
-    cost = len(set(body.clips)) * CREDITS_PER_VIDEO
-    if cost and runner.real and user is not None and user.credits < cost:  # say so now, not after the wait
-        raise HTTPException(402, f"{len(set(body.clips))} moving clip(s) cost {cost:g} credits. "
-                                 f"You have {user.credits:g}: please buy credits first.")
+    _check_clip_credits(request, body.clips)
     _answer(lambda: reviews.review_scenes(runner.jobs_dir, job_id, llm, changes, body.stills, body.narration, notes,
                                           clips=body.clips))
     _log(runner, job_id, "user_action", action="review_scenes", changes=changes, stills=body.stills,
          narration=body.narration, narration_notes=notes, clips=body.clips)
+    runner.start_round(job_id)
+    return _view(load_job(runner.jobs_dir, job_id), runner)
+
+
+@router.post("/jobs/{job_id}/change")
+def change_scenes(job_id: str, body: FinalChanges, request: Request) -> dict:
+    """From the final video: every change at once. Only what changed is made again, then it is rendered."""
+    runner = _runner(request)
+    job = _idle(request, job_id)
+    llm = runner.services(job).llm
+    changes = {scene: note for scene, note in body.changes.items() if note.strip()}
+    notes = {scene: note for scene, note in body.narration_notes.items() if note.strip()}
+    _check_clip_credits(request, body.clips + _clips_remade(job, changes, body.stills))
+    _answer(lambda: reviews.change_scenes(runner.jobs_dir, job_id, llm, changes, body.narration, notes, body.speeds,
+                                          body.clips, body.stills, body.settings))
+    _log(runner, job_id, "user_action", action="change_scenes", changes=changes, narration=body.narration,
+         narration_notes=notes, speeds=body.speeds, clips=body.clips, stills=body.stills,
+         settings=body.settings.model_dump() if body.settings else None)
     runner.start_round(job_id)
     return _view(load_job(runner.jobs_dir, job_id), runner)
 
@@ -294,11 +331,32 @@ def delete(job_id: str, request: Request) -> dict:
 def resume(job_id: str, request: Request) -> dict:
     runner = _runner(request)
     job = _idle(request, job_id)
-    if job.status != JobStatus.STARTED:  # a new job whose planning stopped just runs again
+    if job.status != JobStatus.STARTED:  # a job whose planning never began just runs again
         _answer(lambda: runner.tools(job).resume(job_id))
     _log(runner, job_id, "user_action", action="resume")
     runner.start_round(job_id)
     return _view(load_job(runner.jobs_dir, job_id), runner)
+
+
+@router.get("/fonts/{name}")
+def font_file(name: str) -> FileResponse:
+    """A subtitle font, so the page can show how the subtitles will look before rendering."""
+    path = FONT_FILES.get(name)
+    file = get_settings().assets_dir / path if path else None
+    if file is None or not file.is_file():
+        raise HTTPException(404, "No such font")  # e.g. "Classic" without assets/font1.ttf: the page uses its own
+    return FileResponse(file, media_type="font/ttf", headers={"Cache-Control": "max-age=86400"})
+
+
+@router.get("/jobs/{job_id}/music/{style}")
+def music_sample(job_id: str, style: str, request: Request) -> FileResponse:
+    """12 seconds of a music style, as this video would get it: the final page's ▶ Listen button. Free."""
+    job = _load(request, job_id)
+    if style not in MUSIC_STYLES or job.plan is None:
+        raise HTTPException(404, "No such music style")
+    folder = JobPaths.for_job(_runner(request).jobs_dir, job_id).root / "output" / "previews"
+    folder.mkdir(parents=True, exist_ok=True)
+    return FileResponse(music_preview(job.plan, style, get_settings().assets_dir, folder))
 
 
 @router.get("/jobs/{job_id}/files/{path:path}")
@@ -391,8 +449,24 @@ def _idle(request: Request, job_id: str) -> Job:
     until the round has really ended: the round's last step would otherwise undo the answer."""
     job = _load(request, job_id)
     if _runner(request).is_running(job_id):
-        raise HTTPException(409, "The director is still working on this video. Please try again in a moment.")
+        raise HTTPException(409, "The director is still finishing the last step. Your changes are still on the "
+                                 "page: press the button again in a few seconds.")
     return job
+
+
+def _check_clip_credits(request: Request, clips: list[int]) -> None:
+    """Real mode: can the person pay for the moving clips they asked for? Said now, not after the wait."""
+    runner, user = _runner(request), _user(request)
+    cost = len(set(clips)) * CREDITS_PER_VIDEO
+    if cost and runner.real and user is not None and user.credits < cost:
+        raise HTTPException(402, f"{len(set(clips))} moving clip(s) cost {cost:g} credits. "
+                                 f"You have {user.credits:g}: please buy credits first.")
+
+
+def _clips_remade(job: Job, changes: dict[int, str], stills: list[int]) -> list[int]:
+    """Clip scenes the user asked to change: each one buys a new clip (a still stays a still)."""
+    clip_scenes = {s.index for s in job.plan.segments if s.type.value == "video"} if job.plan else set()
+    return [n for n in changes if n in clip_scenes and n not in stills and not job.scene(n).is_fallback]
 
 
 def _answer(action):
@@ -402,11 +476,18 @@ def _answer(action):
     except (InputRejected, GuardrailFailed, LLMBadOutput) as error:  # the text, or the AI's answer to it
         raise HTTPException(400, str(error)) from error
     except (ToolError, ValueError) as error:  # wrong step, e.g. the plan was already approved
-        raise HTTPException(409, str(error)) from error
+        raise HTTPException(409, friendly_conflict(str(error))) from error
+    except SERVICE_ERRORS as error:  # the AI that checks the text is down or refused: say so, not a bare 500
+        raise HTTPException(503, "The AI service is busy and did not answer, so nothing was changed. "
+                                 "Your changes are still on the page: press the button again in a minute.") from error
 
 
 def _view(job: Job, runner: JobRunner) -> dict:
-    return {**job.model_dump(mode="json"), "running": runner.is_running(job.id)}
+    # "problem": what went wrong, in plain words, when the job stopped (api/problems.py)
+    # "word_ranges": how many words each scene's narration may have (they depend on the voice)
+    ranges = {s.index: word_range(s.duration, job.plan.advert) for s in job.plan.segments} if job.plan else {}
+    return {**job.model_dump(mode="json"), "running": runner.is_running(job.id), "problem": explain(job),
+            "word_ranges": ranges}
 
 
 def _log(runner: JobRunner, job_id: str, kind: str, **data) -> None:

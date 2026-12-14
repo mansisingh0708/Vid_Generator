@@ -1,6 +1,6 @@
-"""Runs the director agent in the background, so web requests return at once.
+"""Runs the director in the background, so web requests return at once.
 
-    runner = JobRunner(jobs_dir)            # free: placeholder media, SimpleDirector
+    runner = JobRunner(jobs_dir)            # free: placeholder media
     runner.start_round(job_id)              # the director works until the user is needed
     runner.is_running(job_id)
 
@@ -12,14 +12,14 @@ Rounds run in one of two ways:
   workers can share the work, and restarting the web server does not stop a
   video being made.
 
-Real mode (real=True) uses the providers in .env and the AI director, and spends credits.
+Real mode (real=True) uses the AI providers in .env, and spends credits.
 """
 
 import threading
 import time
 from pathlib import Path
 
-from agent.director import SimpleDirector, run_round
+from agent.director import run_round
 from agent.tools import VideoTools
 from api.job_queue import JobQueue
 from core.media.fake_providers import FakeImages, FakePlanner, FakeVideos, FakeVoice
@@ -47,7 +47,8 @@ class JobRunner:
         if self.real_services is not None:
             return self.real_services
         # The placeholder plan depends on the job's length, so free mode makes services per job.
-        planner = FakePlanner(job.options.duration_seconds, job.options.max_video_scenes)
+        planner = FakePlanner(job.options.duration_seconds, job.options.max_video_scenes,
+                              advert=job.options.video_type == "advert")
         return Services(planner, FakeVoice(), FakeImages(), FakeVideos())
 
     def tools(self, job: Job) -> VideoTools:
@@ -102,15 +103,13 @@ class JobRunner:
     def run_round(self, tools: VideoTools, job_id: str, trace: dict | None = None) -> None:
         """One round of the director, until the user is needed. Never raises: an error is
         shown on the job instead. ``trace`` links it to the request that asked for it."""
-        # The free SimpleDirector remembers what it started, so it is made fresh every round.
-        director = tools.services.llm if self.real else SimpleDirector(self.jobs_dir, job_id)
         started, outcome = time.perf_counter(), "ok"
         metrics.ROUNDS_RUNNING.inc()
         try:
             with tracer.start_as_current_span("director round", context=continue_trace(trace),
                                               attributes={"job.id": job_id}):
                 try:
-                    notes = run_round(tools, job_id, director)
+                    notes = run_round(tools, job_id)
                     reason = "\n".join(notes[-2:]) or "The director stopped."
                 except Exception as error:  # e.g. an AI service is down: the job must not hang
                     reason, outcome = f"Stopped by an error: {error}", "error"

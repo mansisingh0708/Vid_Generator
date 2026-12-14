@@ -32,12 +32,12 @@ def test_defaults(no_env):
     assert settings.planner_model == "gemini-3.5-flash"
     assert settings.image_model == "gpt-image-2.6-flare"
     assert settings.image_quality == "medium"
-    assert (settings.llm_provider, settings.tts_provider) == ("openai", "openai")
-    assert settings.openai_text_model == "gpt-5-nano"
+    assert (settings.llm_provider, settings.tts_provider) == ("openai", "kokoro")  # the free voice
+    assert settings.openai_text_model == "gpt-6-luna"
     assert (settings.openai_tts_model, settings.openai_voice) == ("gpt-4o-mini-tts", "marin")
     assert settings.openai_tts_speed == 1.0
     assert settings.image_provider == "cloudflare"
-    assert settings.cloudflare_image_model == "@cf/black-forest-labs/flux-2-klein-4b"
+    assert settings.cloudflare_image_model == "@cf/black-forest-labs/flux-2-klein-9b"
     with pytest.raises(ConfigError, match="CLOUDFLARE_API_TOKEN is not set"):
         settings.require("cloudflare_api_token", "CLOUDFLARE_API_TOKEN")
 
@@ -61,7 +61,7 @@ def test_provider_must_be_known(no_env):
     no_env.write_text("LLM_PROVIDER=Gemini\n")
     assert load_settings(no_env).llm_provider == "gemini"
     no_env.write_text("TTS_PROVIDER=elevenlabs\n")
-    with pytest.raises(ConfigError, match="TTS_PROVIDER must be one of openai, gemini"):
+    with pytest.raises(ConfigError, match="TTS_PROVIDER must be one of kokoro, openai, gemini, kie"):
         load_settings(no_env)
 
 

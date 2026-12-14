@@ -55,14 +55,15 @@ class SceneStatus(StrEnum):
 
 
 class JobStatus(StrEnum):
-    STARTED = "started"
-    PLANNING = "planning"
-    AWAITING_PLAN_REVIEW = "awaiting_plan_review"
-    SCRIPTING = "scripting"
-    GENERATING = "generating"
-    AWAITING_MEDIA_REVIEW = "awaiting_media_review"
-    RENDERING = "rendering"
-    AWAITING_FINAL_REVIEW = "awaiting_final_review"
+    # Each one says what is happening NOW. When a step is finished, the job moves on to the next one.
+    STARTED = "started"            # saved, the director has not begun yet
+    PLANNING = "planning"          # the idea is checked and the plan is being made
+    AWAITING_PLAN_REVIEW = "awaiting_plan_review"  # only when options.auto is False
+    SCRIPTING = "scripting"        # the plan is ready; the script is being written
+    GENERATING = "generating"      # the script is ready; voice, pictures and clips are being made
+    AWAITING_MEDIA_REVIEW = "awaiting_media_review"  # only when options.auto is False
+    RENDERING = "rendering"        # everything is made; the final video is being edited
+    AWAITING_FINAL_REVIEW = "awaiting_final_review"  # the video is ready: the user's turn
     DONE = "done"
     NEEDS_INPUT = "needs_input"    # a guardrail or the budget needs the user
     INTERRUPTED = "interrupted"    # the server restarted mid-step
@@ -79,7 +80,7 @@ FINAL_STATUSES = {JobStatus.DONE, JobStatus.CANCELLED, JobStatus.EXPIRED, JobSta
 # See "Agent Decides, Code Enforces" in architecture.txt.
 _PIPELINE_MOVES: dict[JobStatus, set[JobStatus]] = {
     JobStatus.STARTED: {JobStatus.PLANNING},
-    JobStatus.PLANNING: {JobStatus.AWAITING_PLAN_REVIEW},
+    JobStatus.PLANNING: {JobStatus.AWAITING_PLAN_REVIEW, JobStatus.SCRIPTING},  # SCRIPTING: no plan review (auto)
     JobStatus.AWAITING_PLAN_REVIEW: {JobStatus.PLANNING, JobStatus.SCRIPTING},
     JobStatus.SCRIPTING: {JobStatus.GENERATING},
     JobStatus.GENERATING: {JobStatus.AWAITING_MEDIA_REVIEW, JobStatus.RENDERING},
@@ -138,6 +139,8 @@ class Segment(BaseModel):
 class Plan(BaseModel):
     style_bible: StyleBible
     segments: list[Segment] = Field(min_length=1)
+    advert: bool = False  # a fast advert: punchy narration at a quicker pace (JobOptions.video_type)
+    music_style: str | None = None  # the background music the planner chose (a MUSIC_STYLES name); None: picked by code
 
     @model_validator(mode="after")
     def _numbered_in_order(self) -> "Plan":
@@ -162,6 +165,9 @@ class ScriptLine(BaseModel):
     start: float = Field(ge=0)
     end: float
     text: str = Field(min_length=1)
+    speed: float = Field(1.0, ge=0.5, le=2.0)  # the user's pace for this line: 0.8 slower ... 1.3 faster
+    spoken: float | None = None  # seconds the voice really takes (set when voiced), so subtitles keep up
+    stress: list[str] = Field(default_factory=list)  # advert: words the narrator punches, e.g. ["Zero", "now"]
 
     @model_validator(mode="after")
     def _ends_after_start(self) -> "ScriptLine":
@@ -193,26 +199,60 @@ class JobOptions(BaseModel):
     """Chosen at Step 0. Changing these means regenerating media or voice."""
 
     duration_seconds: int = Field(15, ge=5, le=60)
+    # "advert": fast cuts, an energetic voice and narration that sells the product. "story": calm, narrated.
+    video_type: Literal["advert", "story"] = "story"
     style_preset: str = "Cinematic"
     voice: str = "Kore"
     aspect_ratio: AspectRatio = AspectRatio.PORTRAIT
     use_keyframes: bool = True
-    max_video_scenes: int = Field(4, ge=0, le=4)  # each video scene is a paid clip; 0: still pictures only
+    max_video_scenes: int = Field(1, ge=0, le=4)  # clips in the plan, exactly; each is paid. 0: still pictures only
     budget_credits: float = Field(200, ge=0)
+    # True: no plan or scene review. The prompt goes straight to the finished video, and every
+    # change is made from there (the web app's way). False: the user checks each step.
+    auto: bool = False
+
+
+# Subtitle fonts people can choose. "Classic" is assets/font1.ttf if you add one, else a system font.
+FONTS = ("Poppins", "Anton", "Bebas Neue", "Archivo Black", "Classic")
+
+
+MOTIONS = ("mixed", "zoom_in", "zoom_out", "pan", "none")  # how still pictures move (core/render/effects.py)
+TRANSITIONS = ("crossfade", "flash", "none")              # between scenes (core/render/compositor.py)
+# Background music made in code (core/render/music.py). "auto": your assets/bgMusic.mp3 if there is one,
+# otherwise a style picked for the video (adverts take turns with the five upbeat ones, stories get calm).
+MUSIC_STYLES = ("auto", "pop", "house", "hip_hop", "tropical", "uplifting", "calm")
 
 
 class RenderSettings(BaseModel):
-    """What "Adjust" at Checkpoint 3 may change. Only a re-render is needed."""
+    """What "Adjust" at Checkpoint 3 may change. A re-render is needed (and with
+    ``fast_paced``, the voice lines are timed again too: free, nothing is re-voiced)."""
 
     font_size: int = Field(48, ge=32, le=96)
+    font: Literal[FONTS] = "Poppins"  # the subtitle font; its file is in assets/ (core/render/renderer.py)
     subtitle_position: Literal["bottom", "center", "top"] = "bottom"
-    music_volume: float = Field(0.08, ge=0.0, le=0.3)       # while the voice speaks
-    music_volume_gaps: float = Field(0.20, ge=0.0, le=0.5)  # between voice lines
-    transition: Literal["crossfade", "none"] = "crossfade"
+    music: bool = True  # background music: assets/bgMusic.mp3, or music made in code (core/render/music.py)
+    music_style: Literal[MUSIC_STYLES] = "auto"
+    music_volume: float = Field(0.12, ge=0.0, le=0.3)       # while the voice speaks
+    music_volume_gaps: float = Field(0.30, ge=0.0, le=0.5)  # between voice lines
+    film_look: bool = True  # light grain, vignette and calmer colours, so it looks filmed, less AI-made
+    transition: Literal[TRANSITIONS] = "crossfade"
     transition_duration: float = Field(0.3, ge=0.0, le=1.0)
+    motion: Literal[MOTIONS] = "mixed"  # "mixed": each picture gets its own zoom or pan
+    # Fast-paced: quick cuts, punchy zooms, captions a few words at a time, and a quicker voice.
+    fast_paced: bool = False
 
 
 # ── Generated media ────────────────────────────────────────────────────────
+
+
+class SceneBefore(BaseModel):
+    """What a scene was like before the user's change. If its new picture or clip cannot be made,
+    the scene goes back to this, so the narrator never describes something that is not on screen."""
+
+    versions: int                # how many files it had: no more than that at the end means nothing new was made
+    prompt: str
+    keyframe: str | None = None
+    words: str | None = None     # the old narration line; None: the change did not rewrite it
 
 
 class SceneMedia(BaseModel):
@@ -226,6 +266,7 @@ class SceneMedia(BaseModel):
     keyframe: str | None = None                         # a video scene's starting image
     task_id: str | None = None                          # the paid video task, saved so it is never bought twice
     use_still: bool = False                             # the user chose a free still picture over a new clip
+    before: SceneBefore | None = None                   # while a change is being made: what to go back to
 
     @property
     def current_file(self) -> str | None:
@@ -263,6 +304,7 @@ class Job(BaseModel):
     credits_needed: float = 0.0           # ...by this many credits
     needs_render: bool = False            # the scenes or settings changed since the last final video
     last_error: str | None = None  # shown to the user when NEEDS_INPUT or FAILED
+    notice: str | None = None      # shown with the final video: a change that could not be made (and why)
     resume_status: JobStatus | None = None  # the step an INTERRUPTED or NEEDS_INPUT job carries on from
 
     created_at: datetime = Field(default_factory=utc_now)

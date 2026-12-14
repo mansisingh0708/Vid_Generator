@@ -72,6 +72,26 @@ def speed_up(source: Path, target: Path, factor: float) -> None:
         raise AudioError(f"FFmpeg could not speed up {source.name}: {result.stderr.strip()}")
 
 
+# The "radio advert" sound: less boom, more presence and air, squeezed even, then made loud.
+RADIO_FILTERS = ("highpass=f=80,equalizer=f=250:t=q:w=1:g=-2,equalizer=f=3500:t=q:w=1.2:g=4,"
+                 "equalizer=f=9000:t=q:w=1:g=2,acompressor=threshold=-22dB:ratio=4:attack=3:release=80:makeup=4,"
+                 "loudnorm=I=-16:TP=-1.5:LRA=7,alimiter=limit=0.95")
+
+
+def radio_sound(pcm: bytes, sample_rate: int) -> bytes:
+    """An advert line with the punchy "radio" sound (16-bit mono PCM in and out, same rate).
+    Without FFmpeg (or if it fails) the line is kept as it was: it is only polish."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not pcm:
+        return pcm
+    raw = ["-f", "s16le", "-ar", str(sample_rate), "-ac", "1"]
+    command = [ffmpeg, "-loglevel", "error", *raw, "-i", "pipe:0", "-af", RADIO_FILTERS, *raw, "pipe:1"]
+    result = subprocess.run(command, input=pcm, capture_output=True)
+    if result.returncode != 0 or not result.stdout:
+        return pcm
+    return result.stdout[: len(result.stdout) // 2 * 2]
+
+
 def build_voice_track(lines: list[PlacedLine], total_seconds: float, target: Path) -> None:
     """Place every line at its start time on a silent track of ``total_seconds``.
 

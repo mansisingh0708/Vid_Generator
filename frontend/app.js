@@ -6,9 +6,12 @@
    * start() runs when the page opens: it asks the server who you are. If you are
      not logged in (and the server needs it), it shows the log-in screen.
    * The studio draws one video at a time into <main>, picking a "panel" for the
-     video's status (the plan review, the scene review, ...). While the director
+     video's status (working, the finished video, ...). While the director
      is working, it asks the server again every 2 seconds and redraws.
-   * Buttons call small functions (approvePlan, sendSceneReview, ...) that POST
+     New videos go straight from the prompt to the finished video; every change
+     is made from there (finalPanel). The plan and scene reviews (planPanel,
+     mediaPanel) are only for videos made with "auto": false.
+   * Buttons call small functions (sendFinalChanges, adjustByWords, ...) that POST
      the answer, then redraw with what the server sends back.
 
    Anything typed by a person or made by the AI goes through esc() before it is
@@ -22,7 +25,21 @@ const CREDITS_PER_CLIP = 16;   // CREDITS_PER_VIDEO in shared/config.py
 const CREDITS_PER_JOB = 4;     // every video, in real mode (shared/config.py)
 const MAX_MEDIA_ROUNDS = 3;
 const MAX_CLIPS = 4;           // MAX_VIDEO_SCENES in shared/config.py
+const CLIP_SECONDS = 5;        // VIDEO_SCENE_SECONDS in shared/config.py
+const FONTS = ["Poppins", "Anton", "Bebas Neue", "Archivo Black", "Classic"];  // FONTS in shared/schemas.py
+const TRANSITIONS = ["crossfade", "flash", "none"];                   // TRANSITIONS in shared/schemas.py
+const MOTIONS = ["mixed", "zoom_in", "zoom_out", "pan", "none"];      // MOTIONS in shared/schemas.py
+const MUSIC_STYLES = ["auto", "pop", "house", "hip_hop", "tropical", "uplifting", "calm"];  // MUSIC_STYLES in shared/schemas.py
+const CHOICE_NAMES = {             // how those choices are shown
+  crossfade: "Crossfade", flash: "White flash", none: "None", mixed: "Mixed zoom and pan",
+  zoom_in: "Zoom in", zoom_out: "Zoom out", pan: "Pan",
+  auto: "Picked for this video", pop: "Pop (bouncy)", house: "House (dance)", hip_hop: "Hip-hop (laid-back)",
+  tropical: "Tropical (marimba)", uplifting: "Uplifting (piano)", calm: "Calm (no drums)",
+};
+const LINE_SPEED = [0.8, 1.3];     // the narration pace slider: MIN_ and MAX_LINE_SPEED in shared/config.py
+const MUSIC_NOTE = "your assets/bgMusic.mp3, or an original tune made for the video";
 const WORDS_PER_SECOND = [1.5, 2.2];  // how fast narration may be: MIN_ and MAX_WORDS_PER_SECOND in shared/config.py
+const ADVERT_WORDS_PER_SECOND = [1.9, 2.5];  // an advert talks faster: ADVERT_MIN_ and ADVERT_MAX_WORDS_PER_SECOND
 const FINISHED = ["done", "cancelled", "expired", "failed"];
 const WORKING = ["planning", "scripting", "generating", "rendering"];
 
@@ -31,13 +48,13 @@ const STATUS = {
   started: ["Starting", "work"], planning: ["Planning", "work"], scripting: ["Writing", "work"],
   generating: ["Making scenes", "work"], rendering: ["Editing", "work"],
   awaiting_plan_review: ["Review the plan", "review"], awaiting_media_review: ["Review the scenes", "review"],
-  awaiting_final_review: ["Review the video", "review"],
+  awaiting_final_review: ["Ready", "review"],
   needs_input: ["Needs you", "attention"], interrupted: ["Paused", "attention"],
   done: ["Done", "done"], cancelled: ["Cancelled", "ended"], expired: ["Expired", "ended"], failed: ["Failed", "failed"],
 };
 const WORKING_TEXT = {
-  started: "Checking your idea and planning the scenes…",
-  planning: "Planning the scenes…",
+  started: "Starting your video…",
+  planning: "Checking your idea and planning the scenes…",
   scripting: "Writing the narration…",
   generating: "Making the pictures, clips and voice…",
   rendering: "Editing the final video…",
@@ -249,15 +266,22 @@ async function refreshMe() {
 }
 
 function updateNewVideoHints() {
-  const clips = Number(chosen("clips"));
   const seconds = byId("new-seconds");
+  // The plan has exactly the clips chosen, but a short video holds fewer: each clip is 5 s
+  // (video_scene_range in core/planning/guardrails.py).
+  const fit = Math.floor(seconds.value / CLIP_SECONDS);
+  const clips = Math.min(Number(chosen("clips")), fit);
+  const tooMany = Number(chosen("clips")) > fit ? `Only ${fit} clip${fit > 1 ? "s" : ""} fit in ${seconds.value} s. ` : "";
   byId("seconds-out").textContent = `${seconds.value} s`;
+  byId("type-hint").textContent = chosen("video-type") === "advert"
+    ? "Fast cuts, an energetic voice and a script that sells your product."
+    : "A calm, narrated story.";
   // How far the slider's violet fill reaches (style.css, .slider uses --fill).
   const filled = ((seconds.value - seconds.min) / (seconds.max - seconds.min)) * 100;
   seconds.style.setProperty("--fill", `${filled}%`);
   byId("clips-hint").textContent = clips === 0
     ? "Every scene is a still picture with a gentle zoom."
-    : `${clips} moving clip${clips > 1 ? "s" : ""}; the other scenes are still pictures with a gentle zoom.`;
+    : `${tooMany}Exactly ${clips} moving clip${clips > 1 ? "s" : ""}; the other scenes are still pictures with a gentle zoom.`;
   byId("cost-hint").hidden = !costs.real;
   const total = CREDITS_PER_JOB + clips * CREDITS_PER_CLIP;
   let words = `${CREDITS_PER_JOB} credits for the video` + (clips ? ` + ${clips * CREDITS_PER_CLIP} for the clips` : "");
@@ -285,6 +309,8 @@ function createJob(event) {
         seconds: Number(byId("new-seconds").value),
         video_clips: Number(chosen("clips")),
         style: chosen("style"),
+        video_type: chosen("video-type"),
+        font: byId("new-font").value,
       });
     } catch (error) {
       if (error.status === 402) openShop();  // not enough credits: show the packs straight away
@@ -473,6 +499,8 @@ function showJob(job) {
   clearTimeout(pollTimer);
   current = job;
   byId("main").innerHTML = jobHead(job) + stepper(job) + panelFor(job);
+  stopMusicSample();
+  showFontSample();
   document.querySelectorAll(".job-item").forEach((item) =>
     item.classList.toggle("active", item.getAttribute("href") === `#job=${job.id}`));
   // Look again in a moment while the director works, and also while the job says it is working but
@@ -482,11 +510,28 @@ function showJob(job) {
   }
 }
 
-/* Send a review answer for the open video, then show what the server says now. */
+/* Send a review answer for the open video, then show what the server says now.
+   If the director is still finishing its last step (a few seconds), the answer is sent again by itself.
+   If the video has moved on (another tab, or the director), the page shows where it is now. Any other
+   refusal (e.g. too many clips) leaves the page alone, so nothing the person typed is lost. */
 function act(path, body, button) {
-  const id = current.id;
+  const id = current.id, statusShown = current.status;
   busy(button, async () => {
-    const job = await api("POST", `/jobs/${encodeURIComponent(id)}${path}`, body || {});
+    let job;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        job = await api("POST", `/jobs/${encodeURIComponent(id)}${path}`, body || {});
+        break;
+      } catch (error) {
+        const finishing = error.status === 409 && error.message.includes("still finishing");
+        if (finishing && attempt < 6) { await new Promise((done) => setTimeout(done, 3000)); continue; }
+        if (error.status === 409 && !finishing) {
+          const now = await api("GET", `/jobs/${encodeURIComponent(id)}`).catch(() => null);
+          if (now && now.status !== statusShown && current && current.id === id) showJob(now);
+        }
+        throw error;
+      }
+    }
     if (current && current.id === id) showJob(job);
     refreshList();
   });
@@ -540,15 +585,15 @@ function showWelcome() {
     <section class="welcome">
       <p class="eyebrow">${hello}</p>
       <h1>What shall we<br><span class="grad">film today?</span></h1>
-      <p class="lead">Describe a video on the left. You will approve the plan, check every scene,
-        then watch the finished film.</p>
+      <p class="lead">Describe a video on the left. It is planned, made and edited without stopping,
+        then you watch it and change anything you like.</p>
       <div class="how">
-        <div class="feature"><span class="tile"><svg><use href="#i-board"/></svg></span><h3>1 · The plan</h3>
-          <p class="small">Scenes, style and length, for you to approve or change.</p></div>
-        <div class="feature"><span class="tile"><svg><use href="#i-film"/></svg></span><h3>2 · The scenes</h3>
-          <p class="small">Every picture and clip, with its narration. Redo or rewrite any of them.</p></div>
-        <div class="feature"><span class="tile"><svg><use href="#i-check"/></svg></span><h3>3 · The film</h3>
-          <p class="small">Edited with voice and subtitles. Adjust it, then download.</p></div>
+        <div class="feature"><span class="tile"><svg><use href="#i-board"/></svg></span><h3>1 · Describe it</h3>
+          <p class="small">Your product or idea, the length, and how many moving clips.</p></div>
+        <div class="feature"><span class="tile"><svg><use href="#i-film"/></svg></span><h3>2 · Get the video</h3>
+          <p class="small">Scenes, voice, subtitles and music, cut fast like an advert.</p></div>
+        <div class="feature"><span class="tile"><svg><use href="#i-check"/></svg></span><h3>3 · Change anything</h3>
+          <p class="small">Under each scene: a new picture, new words, a faster or slower line, clip or still.</p></div>
       </div>
       <h3>Need an idea?</h3>
       <div class="ideas">${IDEAS.map((idea) =>
@@ -718,6 +763,7 @@ function mediaPanel(job) {
     <section class="panel">
       <div class="panel-head"><h2>Review 2 of 3 · The scenes${round}</h2><p>${intro}
         To change what is said, use the narration box: only that line is written and voiced again.</p></div>
+      ${job.notice ? `<p class="banner warn">${esc(job.notice)}</p>` : ""}
       <div class="card"><p class="eyebrow">Narration</p>${media(job, job.voice_file, job.updated_at)}</div>
       <div class="scene-grid">${cards.join("")}</div>
       ${cost}
@@ -744,123 +790,219 @@ function sendSceneReview(button) {
 
 /* Review 2: the words said now, and a box to say how to change them (the AI rewrites the line). */
 function narrationNote(n, duration, text) {
-  const low = Math.ceil(duration * WORDS_PER_SECOND[0]);
-  const high = Math.floor(duration * WORDS_PER_SECOND[1]);
+  const [low, high] = wordRange(duration, n);
   return `<label class="field-label">Change the narration · ${low}–${high} words
       <span class="small muted">Now: “${esc(text)}”</span>
       <textarea class="narration-note" data-scene="${n}" rows="2"
         placeholder="e.g. calmer, or the exact words to say (empty = keep)"></textarea></label>`;
 }
 
-/* An editable narration line. data-original remembers the words, so only real edits are sent. */
-function narrationBox(n, duration, text) {
-  const low = Math.ceil(duration * WORDS_PER_SECOND[0]);
-  const high = Math.floor(duration * WORDS_PER_SECOND[1]);
-  return `<label class="field-label">Narration · ${low}–${high} words
-      <textarea class="narration-box" data-scene="${n}" data-original="${esc(text)}" rows="2">${esc(text)}</textarea></label>`;
+/* How many words a line of this many seconds may have: word_range in core/planning/guardrails.py. */
+function wordRange(duration, scene) {
+  const known = current && current.word_ranges && current.word_ranges[scene];
+  if (known) return known;  // from the server: it knows how fast the voice talks
+  const [least, most] = current && current.plan && current.plan.advert ? ADVERT_WORDS_PER_SECOND : WORDS_PER_SECOND;
+  return [Math.ceil(duration * least), Math.floor(duration * most)];
 }
 
-/* {scene number: new words} for every narration box whose words were changed. */
-function changedNarration() {
-  const narration = {};
-  document.querySelectorAll(".narration-box").forEach((box) => {
-    const words = box.value.trim();
-    if (words && words !== box.dataset.original) narration[box.dataset.scene] = words;
-  });
-  return narration;
-}
-
-function sendNarration(button) {
-  const narration = changedNarration();
-  if (!Object.keys(narration).length) { toast("Change the words of a scene first."); return; }
-  act("/narration", { narration }, button);
-}
-
+/* The finished video, and every change in one place: the whole video's look at the top, then each
+   scene with the same boxes as Review 2, plus a pace slider for its narration. One button sends it all
+   (POST /change); only what changed is made again. */
 function finalPanel(job) {
   const now = job.render_settings;
-  const options = (values, chosen) => values.map((v) => `<option ${v === chosen ? "selected" : ""}>${v}</option>`).join("");
-  const sceneOptions = job.scenes.map((s) => `<option value="${s.scene_index}">Scene ${s.scene_index}</option>`).join("");
-  const cost = costs.real ? `<p class="tiny cost">Remaking a video scene buys a new clip (${CREDITS_PER_CLIP} credits).</p>` : "";
+  const options = (values, chosen) => values.map((v) =>
+    `<option value="${v}" ${v === chosen ? "selected" : ""}>${CHOICE_NAMES[v] || v}</option>`).join("");
+  const cost = costs.real
+    ? `<p class="tiny cost">A new or remade moving clip costs ${CREDITS_PER_CLIP} credits. Everything else is free.</p>` : "";
   return `
     <section class="panel">
-      <div class="panel-head"><h2>Review 3 of 3 · The film</h2><p>Watch it. Approve it, adjust it, change the narration, or redo a scene.</p></div>
+      <div class="panel-head"><h2>Your video is ready</h2>
+        <p>Watch it. Happy? Approve it. Or change anything below and press <strong>Make these changes</strong>:
+          only what you change is made again.</p></div>
+      ${job.notice ? `<p class="banner warn">${esc(job.notice)}</p>` : ""}
       ${finalVideo(job)}
       <div class="actions">
         <button type="button" class="btn sage" onclick="act('/final', {}, this)">Approve: it's done</button>
         ${downloadButton(job)}
       </div>
-      <details class="card">
-        <summary>Adjust the subtitles or transitions <span class="chip done">free</span></summary>
-        <div class="details-body">
-          <form class="inline-form" onsubmit="return adjustByWords(event)">
-            <textarea id="adjust-words" rows="1" placeholder="Say it in words, e.g. bigger subtitles at the top"></textarea>
-            <button class="btn ghost">Apply</button>
-          </form>
-          <form onsubmit="return adjustSettings(event)">
-            <div class="settings-grid">
-              <label>Subtitle size <output id="font-out">${now.font_size}</output>
-                <input id="font-size" type="range" min="32" max="96" value="${now.font_size}"
-                       oninput="byId('font-out').textContent = this.value"></label>
-              <label>Subtitle position <select id="sub-position">${options(["bottom", "center", "top"], now.subtitle_position)}</select></label>
-              <label>Between scenes <select id="transition">${options(["crossfade", "none"], now.transition)}</select></label>
-            </div>
-            <button class="btn ghost" style="margin-top:14px">Render again</button>
-          </form>
+
+      <div class="card whole-video">
+        <p class="eyebrow">The whole video</p>
+        <label class="check fast-toggle"><input type="checkbox" id="fast-paced" ${now.fast_paced ? "checked" : ""}>
+          <span><strong>Fast-paced</strong>
+            <span class="small muted">Quick cuts, punchy zooms and captions a few words at a time${job.plan.advert ? "" : ", and a quicker voice"}.</span></span></label>
+        <div class="toggles">
+          <label class="check"><input type="checkbox" id="film-look" ${now.film_look ? "checked" : ""}>
+            <span><strong>Film look</strong> <span class="small muted">light grain, soft vignette, calmer colours: looks filmed, less AI</span></span></label>
+          <label class="check"><input type="checkbox" id="music-on" ${now.music ? "checked" : ""}>
+            <span><strong>Background music</strong> <span class="small muted">${MUSIC_NOTE}</span></span></label>
         </div>
-      </details>
-      <details class="card">
-        <summary>Change the narration <span class="chip done">no new clips</span></summary>
-        <div class="details-body">
-          <p class="small muted">Type the words you want. Only the changed lines are voiced again, then the film is rendered again.</p>
-          <div class="narration-list">${narrationLines(job)}</div>
-          <div><button type="button" class="btn ghost" onclick="sendNarration(this)">Save the narration</button></div>
+        <div class="settings-grid">
+          <label>Music volume <output id="music-out">${Math.round(now.music_volume * 100)}</output>
+            <input id="music-volume" type="range" min="0" max="30" value="${Math.round(now.music_volume * 100)}"
+                   oninput="byId('music-out').textContent = this.value"></label>
+          <label>Music style${job.plan.music_style ? ` <span class="muted small">(the AI chose ${esc(CHOICE_NAMES[job.plan.music_style] || job.plan.music_style)})</span>` : ""}
+            <span class="with-button"><select id="music-style" onchange="stopMusicSample()">${options(MUSIC_STYLES, now.music_style || "auto")}</select>
+              <button type="button" class="btn ghost small" id="music-listen" onclick="playMusicSample()">▶ Listen</button></span></label>
+          <label>Subtitle font <select id="sub-font" onchange="showFontSample()">${options(FONTS, now.font)}</select></label>
+          <div class="font-sample" id="font-sample" aria-label="How the subtitles will look">Made to stand out</div>
+          <label>Subtitle size <output id="font-out">${now.font_size}</output>
+            <input id="font-size" type="range" min="32" max="96" value="${now.font_size}"
+                   oninput="byId('font-out').textContent = this.value"></label>
+          <label>Subtitle position <select id="sub-position">${options(["bottom", "center", "top"], now.subtitle_position)}</select></label>
+          <label>Between scenes <select id="transition">${options(TRANSITIONS, now.transition)}</select></label>
+          <label>Pictures move <select id="motion">${options(MOTIONS, now.motion)}</select></label>
         </div>
-      </details>
-      <details class="card">
-        <summary>Redo a scene</summary>
-        <div class="details-body">
-          <p class="small muted">The scene is made again. If you change what happens, its narration is rewritten too.</p>
-          ${cost}
-          <form class="inline-form" onsubmit="return redoScene(event)">
-            <select id="redo-scene" style="max-width:140px;margin:0">${sceneOptions}</select>
-            <textarea id="redo-note" rows="1" placeholder="What should be different?"></textarea>
-            <button class="btn ghost">Redo it</button>
-          </form>
-        </div>
-      </details>
+        <form class="inline-form" onsubmit="return adjustByWords(event)">
+          <textarea id="adjust-words" rows="1" placeholder="…or say it in words, e.g. bigger subtitles at the top in Anton"></textarea>
+          <button class="btn ghost">Apply now</button>
+        </form>
+      </div>
+
+      <div class="panel-head"><h3>Scene by scene</h3>
+        <p>Leave a box empty to keep it. To change the words, say how (“more excited”) or type the exact words.</p></div>
+      <div class="scene-grid">${finalSceneCards(job)}</div>
+      ${cost}
+      <div class="actions">
+        <button type="button" class="btn primary" onclick="sendFinalChanges(this)">Make these changes</button>
+      </div>
     </section>`;
 }
 
-function narrationLines(job) {
-  const durations = Object.fromEntries(job.plan.segments.map((s) => [s.index, s.duration]));
-  return ((job.script || {}).lines || []).map((line) =>
-    narrationBox(line.scene_index, durations[line.scene_index], line.text)
-      .replace("Narration ·", `Scene ${line.scene_index} ·`)).join("");
+/* One card per scene, laid out like Review 2: what it shows, a box to change it, a checkbox to turn a clip into
+   a still picture (or back), and the narration with a box to change it and a slider for its pace. */
+function finalSceneCards(job) {
+  const segments = Object.fromEntries(job.plan.segments.map((s) => [s.index, s]));
+  const lines = Object.fromEntries(((job.script || {}).lines || []).map((l) => [l.scene_index, l]));
+  const clipsNow = job.plan.segments.filter((s) => s.type === "video").length;
+  // &nbsp;: a .check label is a flex row, where a plain space before the <span> disappears.
+  const price = costs.real ? `<span class="muted small">&nbsp;(+${CREDITS_PER_CLIP} credits)</span>` : "";
+  return job.scenes.map((scene) => {
+    const n = scene.scene_index;
+    const segment = segments[n];
+    const line = lines[n];
+    const latest = scene.versions.length ? scene.versions[scene.versions.length - 1] : null;
+    const showsClip = segment.type === "video" && !scene.is_fallback;
+    const what = showsClip ? "clip" : "picture";
+    let swap = "";
+    if (showsClip) {
+      swap = `<label class="check"><input type="checkbox" class="scene-still" data-scene="${n}">
+        Turn it into a still picture<span class="muted small">&nbsp;(free)</span></label>`;
+    } else if (latest && (segment.type === "video" || clipsNow < MAX_CLIPS)) {
+      swap = `<label class="check"><input type="checkbox" class="scene-clip" data-scene="${n}">
+        Turn it into a moving clip${price}</label>`;
+    }
+    return `
+      <article class="card scene">
+        ${media(job, latest)}
+        <div class="scene-top"><span class="num">${n}</span>${typePill(showsClip ? "video" : "image")}
+          <span class="muted small">${fmt(segment.duration)} s</span></div>
+        <label class="field-label">Change the ${what}
+          <textarea class="scene-note" data-scene="${n}" rows="2" placeholder="e.g. warmer light (empty = keep the ${what})"></textarea></label>
+        ${swap}
+        ${line ? narrationNote(n, segment.duration, line.text) : ""}
+        ${line && !job.plan.advert ? paceSlider(n, line.speed || 1) : ""}  <!-- an advert has one fixed pace -->
+      </article>`;
+  }).join("");
+}
+
+/* How fast a line is spoken: MIN_LINE_SPEED to MAX_LINE_SPEED in shared/config.py. */
+function paceSlider(n, speed) {
+  return `<label class="field-label pace">Narration pace <output id="pace-out-${n}">${paceText(speed)}</output>
+      <input type="range" class="pace-slider" data-scene="${n}" data-original="${speed}"
+             min="${LINE_SPEED[0]}" max="${LINE_SPEED[1]}" step="0.05" value="${speed}"
+             oninput="byId('pace-out-${n}').textContent = paceText(Number(this.value))">
+      <span class="slider-ends"><span>Slower</span><span>Faster</span></span></label>`;
+}
+
+function paceText(speed) {
+  return speed === 1 ? "normal" : `${speed.toFixed(2)}×`;
+}
+
+/* ▶ Listen: 12 seconds of the chosen music style, as this video would get it (made on the server, free). */
+let musicSample = null;
+function playMusicSample() {
+  const button = byId("music-listen");
+  if (musicSample && !musicSample.paused) { stopMusicSample(); return; }
+  const style = byId("music-style").value;
+  musicSample = new Audio(`/api/jobs/${encodeURIComponent(current.id)}/music/${style}`);
+  musicSample.volume = 0.6;
+  button.textContent = "… Loading";
+  musicSample.onplaying = () => { button.textContent = "■ Stop"; };
+  musicSample.onended = () => { button.textContent = "▶ Listen"; };
+  musicSample.onerror = () => { button.textContent = "▶ Listen"; toast("That music sample could not be played.", "error"); };
+  musicSample.play().catch(() => { button.textContent = "▶ Listen"; });
+}
+
+function stopMusicSample() {
+  if (musicSample) { musicSample.pause(); musicSample = null; }
+  const button = byId("music-listen");
+  if (button) button.textContent = "▶ Listen";
+}
+
+/* The subtitle font, shown the way the video draws it: white with a black outline.
+   Each font file is loaded from the server once (GET /api/fonts/<name>). */
+const loadedFonts = {};
+function showFontSample() {
+  const box = byId("font-sample");
+  if (!box) return;
+  const name = byId("sub-font").value;
+  if (!(name in loadedFonts)) {
+    loadedFonts[name] = new FontFace(`Sample ${name}`, `url(/api/fonts/${encodeURIComponent(name)})`).load()
+      .then((face) => { document.fonts.add(face); return true; })
+      .catch(() => false);  // e.g. "Classic" without its own file: a plain system font, as in the video
+  }
+  loadedFonts[name].then((ok) => {
+    box.style.fontFamily = ok ? `"Sample ${name}", sans-serif` : "Arial, sans-serif";
+  });
+}
+
+/* The whole video's settings as chosen on the page (the rest stay as they are). */
+function chosenSettings() {
+  const now = current.render_settings;
+  const volume = Number(byId("music-volume").value) / 100;
+  return {
+    ...now,
+    fast_paced: byId("fast-paced").checked,
+    film_look: byId("film-look").checked,
+    music: byId("music-on").checked,
+    music_style: byId("music-style").value,
+    // Between voice lines the music is louder: 2.5 times, as with the defaults (0.12 and 0.30).
+    music_volume: volume,
+    music_volume_gaps: Math.abs(volume - now.music_volume) < 0.005 ? now.music_volume_gaps : Math.min(0.5, volume * 2.5),
+    font: byId("sub-font").value,
+    font_size: Number(byId("font-size").value),
+    subtitle_position: byId("sub-position").value,
+    transition: byId("transition").value,
+    motion: byId("motion").value,
+  };
+}
+
+function sendFinalChanges(button) {
+  const changes = {}, narration_notes = {}, speeds = {};
+  document.querySelectorAll(".scene-note").forEach((box) => {
+    if (box.value.trim()) changes[box.dataset.scene] = box.value.trim();
+  });
+  document.querySelectorAll(".narration-note").forEach((box) => {
+    if (box.value.trim()) narration_notes[box.dataset.scene] = box.value.trim();
+  });
+  document.querySelectorAll(".pace-slider").forEach((slider) => {
+    if (Number(slider.value) !== Number(slider.dataset.original)) speeds[slider.dataset.scene] = Number(slider.value);
+  });
+  const ticked = (selector) => [...document.querySelectorAll(`${selector}:checked`)].map((box) => Number(box.dataset.scene));
+  const clips = ticked(".scene-clip"), stills = ticked(".scene-still");
+  const settings = chosenSettings();
+  const settingsChanged = JSON.stringify(settings) !== JSON.stringify(current.render_settings);
+  const sceneChanges = Object.keys(changes).length + Object.keys(narration_notes).length
+    + Object.keys(speeds).length + clips.length + stills.length;
+  if (!sceneChanges && !settingsChanged) { toast("Change something first: the whole video above, or a scene."); return; }
+  act("/change", { changes, narration_notes, speeds, clips, stills, settings }, button);
 }
 
 function adjustByWords(event) {
   event.preventDefault();
   const request = byId("adjust-words").value.trim();
   if (request) act("/adjust-text", { request }, event.submitter);
-  return false;
-}
-
-function adjustSettings(event) {
-  event.preventDefault();
-  act("/adjust", {
-    ...current.render_settings,
-    font_size: Number(byId("font-size").value),
-    subtitle_position: byId("sub-position").value,
-    transition: byId("transition").value,
-  }, event.submitter);
-  return false;
-}
-
-function redoScene(event) {
-  event.preventDefault();
-  const note = byId("redo-note").value.trim();
-  if (!note) { toast("Say what should be different first."); return false; }
-  act("/redo", { changes: { [byId("redo-scene").value]: note } }, event.submitter);
   return false;
 }
 
@@ -906,25 +1048,49 @@ function budgetPanel(job) {
     </section>`;
 }
 
+/* The video stopped: what happened in plain words (job.problem, from api/problems.py) and one clear next step.
+   The technical reason is folded away under "Technical details". */
 function stoppedPanel(job) {
-  let title = "Planning has not finished";
-  if (job.status === "interrupted") title = `The server restarted while this video was ${esc(job.resume_status || "working")}`;
-  if (job.status === "needs_input") title = "The director stopped and needs you";
+  const problem = job.problem || { title: "Planning has not finished", message: "Nothing made so far is lost.",
+                                   tip: "Press Resume to carry on.", action: "resume", details: job.last_error || "" };
+  return `<section class="panel">${problemCard(problem, job)}</section>`;
+}
+
+function problemCard(problem, job) {
+  const buttons = {
+    resume: `<button type="button" class="btn primary" onclick="act('/resume', {}, this)">Resume</button>
+             <button type="button" class="btn ghost" onclick="cancelJob(this)">Stop this video</button>`,
+    shop: `<button type="button" class="btn primary" onclick="openShop()">Buy credits</button>
+           <button type="button" class="btn ghost" onclick="act('/resume', {}, this)">Resume</button>`,
+    new: `<button type="button" class="btn primary" onclick="byId('new-prompt').focus()">Start a new video</button>`,
+  }[problem.action] || "";
+  const made = job.scenes.filter((s) => s.versions.length).length;
+  const kept = made && problem.action !== "new"
+    ? `<p class="small muted">Kept so far: ${made} of ${job.scenes.length} scenes${job.voice_file ? " and the voice" : ""}.</p>` : "";
   return `
-    <section class="panel">
-      <div class="panel-head"><h2>${title}</h2><p>Nothing made so far is lost.</p></div>
-      ${job.last_error ? `<pre class="error-box">${esc(job.last_error)}</pre>` : ""}
-      <div class="actions"><button type="button" class="btn primary" onclick="act('/resume', {}, this)">Resume</button></div>
-    </section>`;
+    <div class="card problem">
+      <div class="problem-icon" aria-hidden="true">!</div>
+      <div class="problem-body">
+        <h2>${esc(problem.title)}</h2>
+        <p>${esc(problem.message)}</p>
+        <p class="problem-tip"><strong>What to do:</strong> ${esc(problem.tip)}</p>
+        ${kept}
+        <div class="actions">${buttons}</div>
+        ${problem.details ? `<details class="tech-details"><summary>Technical details</summary>
+          <pre class="error-box">${esc(problem.details)}</pre></details>` : ""}
+      </div>
+    </div>`;
 }
 
 function endedPanel(job) {
   const words = { cancelled: "This video was cancelled.", expired: "Nobody reviewed this video for a day, so it expired.",
                   failed: "This video could not be made." }[job.status] || `This video is ${esc(job.status)}.`;
+  if (job.problem) return `<section class="panel">${problemCard(job.problem, job)}</section>`;
   return `
     <section class="panel">
       <div class="panel-head"><h2>${words}</h2><p>Start a new one from the left.</p></div>
-      ${job.last_error ? `<pre class="error-box">${esc(job.last_error)}</pre>` : ""}
+      ${job.last_error ? `<details class="tech-details"><summary>Technical details</summary>
+        <pre class="error-box">${esc(job.last_error)}</pre></details>` : ""}
       ${job.final_videos.length ? finalVideo(job) : ""}
     </section>`;
 }

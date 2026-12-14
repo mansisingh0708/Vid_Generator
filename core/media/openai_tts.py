@@ -41,19 +41,21 @@ class OpenAITTS:
         self.api = OpenAIAPI(api_key, client=client, sleep=sleep)
         self.characters = 0  # for an idea of the cost
 
-    def speak(self, text: str, voice: str) -> tuple[bytes, int]:
+    def speak(self, text: str, voice: str, style: str | None = None) -> tuple[bytes, int]:
         if voice not in VOICES and self.default_voice:
             voice = self.default_voice  # e.g. a job saved with Gemini's voice "Kore"
         if voice not in VOICES:
             raise ValueError(f"{voice!r} is not an OpenAI voice; choose one of {', '.join(sorted(VOICES))}")
-        # Only the words are sent: no style instructions, so nothing extra can be read aloud.
-        pcm = self.api.post("/audio/speech", {
+        request = {
             "model": self.model,
-            "input": text,
+            "input": text,  # only the words go here, so nothing extra is read aloud
             "voice": voice,
             "response_format": "pcm",
             "speed": self.speed,
-        }).content
+        }
+        if style:
+            request["instructions"] = style  # how to sound, e.g. an energetic advert; a separate field, never spoken
+        pcm = self.api.post("/audio/speech", request).content
         if len(pcm) < 2:
             raise AudioError("OpenAI returned no audio")
         self.characters += len(text)

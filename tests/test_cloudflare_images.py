@@ -22,7 +22,10 @@ def ok(size) -> tuple[int, dict]:
     return 200, {"result": {"image": base64.b64encode(png(size)).decode()}, "success": True, "errors": []}
 
 
-def images(*replies, model="@cf/black-forest-labs/flux-2-klein-4b"):
+USED_UP = {"success": False, "errors": [{"code": 4006, "message": "you have used up your daily free allocation of 10,000 neurons"}]}
+
+
+def images(*replies, model="@cf/black-forest-labs/flux-2-klein-9b"):
     sent, waits, queue = [], [], list(replies)
 
     def server(request):
@@ -40,7 +43,7 @@ def test_flux_2_gets_a_form_with_a_16_9_size(tmp_path):
     provider.generate("a red fox", AspectRatio.LANDSCAPE, tmp_path / "a.png")
 
     request = sent[0]
-    assert str(request.url) == "https://api.cloudflare.com/client/v4/accounts/acct123/ai/run/@cf/black-forest-labs/flux-2-klein-4b"
+    assert str(request.url) == "https://api.cloudflare.com/client/v4/accounts/acct123/ai/run/@cf/black-forest-labs/flux-2-klein-9b"
     assert request.headers["Authorization"] == "Bearer cf-token"
     assert request.headers["content-type"].startswith("multipart/form-data")
     for field, value in (("prompt", b"a red fox"), ("width", b"1360"), ("height", b"768")):
@@ -69,11 +72,24 @@ def test_busy_is_retried_but_the_daily_limit_is_not(tmp_path):
     provider.generate("a fox", AspectRatio.LANDSCAPE, tmp_path / "a.png")
     assert len(sent) == 2 and waits == [5]
 
-    out = {"success": False, "errors": [{"code": 4006, "message": "you have used up your daily free allocation of 10,000 neurons"}]}
-    provider, sent, _ = images((429, out))
+    provider, sent, _ = images((429, USED_UP), model="@cf/black-forest-labs/flux-2-klein-4b")
     with pytest.raises(ProviderError, match="10,000 neurons") as error:
         provider.generate("a fox", AspectRatio.LANDSCAPE, tmp_path / "b.png")
     assert len(sent) == 1 and "cf-token" not in str(error.value)
+    assert "starts again at 00:00 UTC" in str(error.value)
+
+
+def test_when_the_9b_allowance_runs_out_the_cheaper_4b_makes_the_picture(tmp_path):
+    provider, sent, waits = images((429, USED_UP), ok((1360, 768)))
+    provider.generate("a fox", AspectRatio.LANDSCAPE, tmp_path / "a.png")
+    assert [str(r.url).rsplit("/", 1)[1] for r in sent] == ["flux-2-klein-9b", "flux-2-klein-4b"]
+    assert b"a fox" in sent[1].content and b"1360" in sent[1].content and waits == []  # the same form, sent at once
+    assert Image.open(tmp_path / "a.png").size == (1360, 768) and provider.images_made == 1
+
+    provider, sent, _ = images((429, USED_UP), (429, USED_UP))  # nothing left even for the 4B
+    with pytest.raises(ProviderError, match="starts again at 00:00 UTC"):
+        provider.generate("a fox", AspectRatio.LANDSCAPE, tmp_path / "b.png")
+    assert len(sent) == 2
 
 
 def test_reply_without_an_image_is_an_error(tmp_path):

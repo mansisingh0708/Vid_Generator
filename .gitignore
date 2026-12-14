@@ -28,3 +28,4 @@ scripts/*
 !scripts/__init__.py
 !scripts/add_user.py
 !scripts/check_keys.py
+.claude

@@ -3,6 +3,10 @@
 Text is white with a black outline, at most two lines and 85% of the frame
 wide. Each subtitle fades in and out and grows very slightly as it appears.
 Long narration lines that don't fit in two lines are shown in parts.
+
+Fast-paced (``fast=True``): a few words at a time (FAST_WORDS), popping in bigger,
+like the captions of an advert or a reel. The parts of a line share the time
+its voice really takes (``ScriptLine.spoken``), so the words keep up with the voice.
 """
 
 from dataclasses import dataclass
@@ -18,6 +22,8 @@ MAX_LINES = 2
 FADE_SECONDS = 0.1
 POP_SECONDS = 0.15
 POP_FROM = 0.92  # size at the first instant, as a share of full size
+FAST_WORDS = 3        # fast-paced: at most this many words on screen at a time
+FAST_POP_FROM = 0.7   # ...and each caption pops in from 70% of its size
 # RenderSettings.font_size is meant for a frame whose shorter side is this long
 # (1080x1920 and 1920x1080 both get the size as set).
 REFERENCE_SHORT_SIDE = 1080
@@ -29,6 +35,7 @@ class Subtitle:
     start: float
     end: float
     image: Image.Image  # RGBA, just big enough for the text
+    pop_from: float = POP_FROM
 
 
 def load_font(path: Path | None, size: int) -> ImageFont.FreeTypeFont:
@@ -64,7 +71,7 @@ def draw_text(lines: list[str], font: ImageFont.FreeTypeFont) -> Image.Image:
 
 
 def build_subtitles(
-    script: Script, frame_size: tuple[int, int], font_size: int, font_path: Path | None
+    script: Script, frame_size: tuple[int, int], font_size: int, font_path: Path | None, fast: bool = False
 ) -> list[Subtitle]:
     frame_width, frame_height = frame_size
     font = load_font(font_path, max(8, round(font_size * min(frame_width, frame_height) / REFERENCE_SHORT_SIDE)))
@@ -72,19 +79,23 @@ def build_subtitles(
     subtitles = []
 
     for line in script.lines:
-        wrapped = wrap(line.text, font, max_width)
-        parts = [wrapped[i : i + MAX_LINES] for i in range(0, len(wrapped), MAX_LINES)]
-        total_words = len(line.text.split())
+        words = line.text.split()
+        if fast:  # a few words at a time
+            parts = [wrap(" ".join(words[i : i + FAST_WORDS]), font, max_width) for i in range(0, len(words), FAST_WORDS)]
+        else:
+            wrapped = wrap(line.text, font, max_width)
+            parts = [wrapped[i : i + MAX_LINES] for i in range(0, len(wrapped), MAX_LINES)]
+        talking = line.spoken or line.duration  # how long the voice takes to say the line
         start = line.start
-        for part in parts:
-            # Each part gets time in proportion to how many words it has.
+        for number, part in enumerate(parts, start=1):
+            # Each part gets time in proportion to how many words it has. The last one stays up to the line's end.
             part_words = len(" ".join(part).split())
-            end = start + line.duration * part_words / total_words
+            end = line.end if number == len(parts) else start + talking * part_words / len(words)
             image = draw_text(part, font)
             if image.width > max_width:  # one very long word
                 height = max(1, round(image.height * max_width / image.width))
                 image = image.resize((int(max_width), height), Image.Resampling.LANCZOS)
-            subtitles.append(Subtitle(start=start, end=end, image=image))
+            subtitles.append(Subtitle(start=start, end=end, image=image, pop_from=FAST_POP_FROM if fast else POP_FROM))
             start = end
 
     return subtitles
@@ -103,7 +114,7 @@ def overlay(frame: np.ndarray, subtitles: list[Subtitle], t: float, position: st
 
     image = active.image
     if since < POP_SECONDS:
-        scale = POP_FROM + (1 - POP_FROM) * since / POP_SECONDS
+        scale = active.pop_from + (1 - active.pop_from) * since / POP_SECONDS
         image = image.resize(
             (max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.Resampling.BILINEAR
         )

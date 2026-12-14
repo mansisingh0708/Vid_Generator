@@ -23,7 +23,8 @@ def make_plan(*scenes: tuple[SceneType, float], prompt: str = "A clear scene") -
     )
 
 
-GOOD_PLAN = make_plan((IMAGE, 3), (VIDEO, 5), (VIDEO, 5), (IMAGE, 2))  # 15 s
+GOOD_PLAN = make_plan((IMAGE, 3), (VIDEO, 5), (VIDEO, 5), (IMAGE, 2))  # 15 s, 2 clips
+TWO_CLIPS = 2
 
 
 def words(n: int) -> str:
@@ -42,11 +43,17 @@ def make_script(plan: Plan, word_counts: list[int]) -> Script:
 # ── check_input ────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("text", ["", "   ", "x" * 1001])
+@pytest.mark.parametrize("text", ["", "   ", "x" * 2001])
 def test_input_rules_reject_without_calling_the_ai(text):
     llm = FakeLLM()
     assert not check_input(text, llm).ok
     assert llm.calls == []
+
+
+def test_a_detailed_scene_by_scene_idea_is_not_too_long():
+    idea = "1. Maya does her makeup with cheap products and it goes wrong. " * 22  # ~1,400 characters
+    assert 1300 < len(idea) < 2000
+    assert check_input(idea, FakeLLM()).ok
 
 
 @pytest.mark.parametrize(
@@ -104,12 +111,30 @@ def test_input_check_fails_closed_when_the_ai_reply_is_broken():
 
 
 def test_good_plan_passes():
-    assert check_plan(GOOD_PLAN, JobOptions(duration_seconds=15)).ok
+    assert check_plan(GOOD_PLAN, JobOptions(duration_seconds=15, max_video_scenes=TWO_CLIPS)).ok
 
 
 def test_needs_at_least_one_video():
     result = check_plan(make_plan((IMAGE, 5), (IMAGE, 5), (IMAGE, 5)), JobOptions(duration_seconds=15))
-    assert any("VIDEO scenes (found 0)" in p for p in result.problems)
+    assert "Use exactly 1 VIDEO scene(s) (found 0)." in result.problems
+
+
+def test_fewer_clips_than_chosen_are_refused():
+    """The user chose 2 clips and the AI planned 1: a new plan must have exactly 2."""
+    plan = make_plan((IMAGE, 5), (VIDEO, 5), (IMAGE, 5))
+    problems = check_plan(plan, JobOptions(duration_seconds=15, max_video_scenes=TWO_CLIPS)).problems
+    assert problems == ["Use exactly 2 VIDEO scene(s) (found 1)."]
+
+
+def test_fewer_clips_are_fine_when_the_user_asks_for_changes():
+    plan = make_plan((IMAGE, 5), (VIDEO, 5), (IMAGE, 5))
+    assert check_plan(plan, JobOptions(duration_seconds=15, max_video_scenes=TWO_CLIPS), revising=True).ok
+
+
+def test_only_the_clips_that_fit_are_asked_for():
+    """4 clips of 5 s do not fit in 15 s: exactly 3 are asked for."""
+    three = make_plan((VIDEO, 5), (VIDEO, 5), (VIDEO, 5))
+    assert check_plan(three, JobOptions(duration_seconds=15, max_video_scenes=4)).ok
 
 
 def test_at_most_four_videos():
@@ -125,19 +150,19 @@ def test_one_clip_allowed_says_exactly_one():
 
 def test_video_must_be_five_seconds():
     plan = make_plan((IMAGE, 3), (VIDEO, 4), (VIDEO, 5), (IMAGE, 3))
-    problems = check_plan(plan, JobOptions(duration_seconds=15)).problems
+    problems = check_plan(plan, JobOptions(duration_seconds=15, max_video_scenes=TWO_CLIPS)).problems
     assert problems == ["Scene 2 is a VIDEO of 4 s; VIDEO scenes must be exactly 5 s."]
 
 
 def test_image_must_be_two_to_five_seconds():
     plan = make_plan((IMAGE, 6), (VIDEO, 5), (VIDEO, 5))
-    problems = check_plan(plan, JobOptions(duration_seconds=16)).problems
+    problems = check_plan(plan, JobOptions(duration_seconds=16, max_video_scenes=TWO_CLIPS)).problems
     assert problems == ["Scene 1 is an IMAGE of 6 s; IMAGE scenes must be 2–5 s."]
 
 
 def test_total_must_match_requested_length():
-    assert check_plan(GOOD_PLAN, JobOptions(duration_seconds=16)).ok  # within ±1 s
-    problems = check_plan(GOOD_PLAN, JobOptions(duration_seconds=18)).problems
+    assert check_plan(GOOD_PLAN, JobOptions(duration_seconds=16, max_video_scenes=TWO_CLIPS)).ok  # within ±1 s
+    problems = check_plan(GOOD_PLAN, JobOptions(duration_seconds=18, max_video_scenes=TWO_CLIPS)).problems
     assert problems == ["Scenes add up to 15 s; they must add up to 18 s (±1 s)."]
 
 

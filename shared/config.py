@@ -25,8 +25,11 @@ class ConfigError(RuntimeError):
 VIDEO_SCENE_SECONDS = 5
 IMAGE_SCENE_MIN_SECONDS = 2
 IMAGE_SCENE_MAX_SECONDS = 5
-MIN_VIDEO_SCENES = 1
-MAX_VIDEO_SCENES = 4
+# Adverts cut faster: pictures of 3–4 s. Not 2 s: an energetic voice needs about 2.5 s even for
+# "Try SolaGlow. Shine!", so a 2 s scene could not be voiced (seen 2026-12-06).
+ADVERT_IMAGE_SCENE_MIN_SECONDS = 3
+ADVERT_IMAGE_SCENE_MAX_SECONDS = 4
+MAX_VIDEO_SCENES = 4  # a new plan has exactly the number of clips the user chose, up to this
 DURATION_TOLERANCE_SECONDS = 1  # how far the plan may be from the requested length
 
 # ── Script rules (checked by the script guardrail) ─────────────────────────
@@ -34,6 +37,29 @@ DURATION_TOLERANCE_SECONDS = 1  # how far the plan may be from the requested len
 # Lines are written to fit at the natural pace; a short line just leaves a pause.
 MIN_WORDS_PER_SECOND = 1.5
 MAX_WORDS_PER_SECOND = 2.2
+# Adverts talk faster and leave no calm pauses. 2.5 words/s is at most ~9% faster than
+# "marin" speaks naturally, so the voice step can always fit a line by speeding it up.
+ADVERT_MIN_WORDS_PER_SECOND = 1.9
+ADVERT_MAX_WORDS_PER_SECOND = 2.5
+# A voice that talks quicker than "marin" gets more words per scene (the numbers above times this),
+# so it is not slowed down to fill the time. Kokoro says ~3.2 words/s on plain sentences, but real
+# advert lines (brand names, "One swipe." pauses) came out at 2.0-2.8, ~2.5 on average (job
+# c394a9fe14b7, 2026-12-08). 1.35 made lines too long to fit; 1.1 matches what it really says.
+VOICE_PACE = {"kokoro": 1.1}
+# Adverts with Kokoro: spoken at 1.1 but with held, stressed words and punchy pauses (kokoro_tts.py), real
+# advert copy came out at ~2.3 words/s (2026-12-08). 0.95 gives 1.8-2.4 words/s, which fits with room to spare.
+ADVERT_VOICE_PACE = {"kokoro": 0.95}
+# How an advert's narrator sounds. Sent to OpenAI as a separate "instructions" field, never read aloud.
+ADVERT_VOICE_STYLE = ("Energetic, upbeat TV commercial voice-over. Excited and confident, with a smile in the "
+                      "voice. Brisk and quick: no dramatic pauses, not even between short sentences.")
+
+# ── Pictures that look real ────────────────────────────────────────────────
+# Style presets (the page's "Style" list) that should look like a real camera, not AI art.
+PHOTO_STYLES = ("Cinematic", "Documentary", "Vintage film")
+# Added to every picture and clip prompt of those styles (core/pipeline.py scene_prompt).
+REALISM_PROMPT = ("Photorealistic, like a real photo or real camera footage, not CGI, 3D or digital art: natural "
+                  "light, true-to-life colours, real textures, skin with pores and small imperfections, "
+                  "nothing too perfect, too smooth or too shiny.")
 
 # ── Retries and review rounds ──────────────────────────────────────────────
 MAX_GUARDRAIL_RETRIES = 3
@@ -49,6 +75,9 @@ RATE_LIMIT_BACKOFF_SECONDS = (5, 10, 20, 40)
 
 # ── Voice fitting ──────────────────────────────────────────────────────────
 MAX_TEMPO_SPEEDUP = 1.10  # never speed a voice line up by more than 10% (more sounds rushed)
+FAST_PACED_VOICE_SPEED = 1.1  # RenderSettings.fast_paced: every line is spoken 10% quicker
+MIN_LINE_SPEED = 0.8          # the pace slider under each scene of the final video: slower...
+MAX_LINE_SPEED = 1.3          # ...and faster (1.0 = as the voice said it)
 TTS_SECONDS_BETWEEN_CALLS = 21  # Gemini free tier: 3 voice requests per minute
 
 # ── Rendering ──────────────────────────────────────────────────────────────
@@ -88,8 +117,8 @@ CREDITS_PER_VOICE_LINE = 0.5
 # ── OpenAI prices in US dollars per million tokens (checked 2026-11-30) ─────
 IMAGE_OUTPUT_USD_PER_MILLION = 30.0
 TEXT_INPUT_USD_PER_MILLION = 5.0        # the prompt part of an image request
-# Text models (planning, script, checks, director): (input, output) dollars per million tokens.
-# Checked 2026-12-02 on developers.openai.com/api/docs/pricing. gpt-5-nano is the cheapest.
+# Text models (planning, script, checks): (input, output) dollars per million tokens.
+# Checked 2026-12-02 on developers.openai.com/api/docs/pricing. gpt-6-luna is the default; gpt-5-nano the cheapest.
 TEXT_MODEL_PRICES = {
     "gpt-5-nano": (0.05, 0.40),
     "gpt-6-luna": (0.10, 0.50),
@@ -99,6 +128,8 @@ TEXT_MODEL_PRICES = {
 LOWEST_REASONING = {"gpt-5-nano": "minimal", "gpt-5-mini": "minimal", "gpt-5": "minimal"}
 
 PROVIDERS = ("openai", "gemini")
+TTS_PROVIDERS = ("kokoro", "openai", "gemini", "kie")  # kokoro: free, on this computer; kie: ElevenLabs, paid
+TTS_FALLBACKS = ("kie", "none")
 IMAGE_PROVIDERS = ("openai", "cloudflare")
 
 
@@ -114,7 +145,7 @@ class Settings:
     data_dir: Path
     assets_dir: Path
     llm_provider: str        # "openai" or "gemini": planning, script and checks
-    tts_provider: str        # "openai" or "gemini": the voice
+    tts_provider: str        # "kokoro" (free, the default), "openai", "gemini" or "kie": the voice
     planner_model: str       # Gemini
     tts_model: str           # Gemini
     openai_text_model: str
@@ -136,6 +167,15 @@ class Settings:
     razorpay_key_secret: str = ""
     # More Kie.ai accounts, as (name, key): KIE_API_KEY_2, KIE_API_KEY_3... Used in order when one cannot pay.
     kie_backup_keys: tuple[tuple[str, str], ...] = ()
+    # More Cloudflare accounts, as (name, account ID, token): CLOUDFLARE_ACCOUNT_ID_2 + CLOUDFLARE_API_TOKEN_2...
+    # Each account has its own free daily allowance, so each one adds ~7 klein 9B pictures a day.
+    cloudflare_backup_accounts: tuple[tuple[str, str, str], ...] = ()
+    # "kie": when the main voice fails (e.g. OpenAI's voice models shut down 2027-01-06), ElevenLabs
+    # on Kie.ai voices the script instead. "none": the voice step just fails.
+    tts_fallback: str = "kie"
+    kie_tts_model: str = "elevenlabs/text-to-speech-turbo-2-5"
+    kie_tts_voice: str = "Jessica"  # a name from core/media/kie_tts.py VOICES, or an ElevenLabs voice ID
+    kokoro_voice: str = "af_heart"  # the free voice: af_ = American woman, am_ = man, bf_/bm_ = British
 
     @property
     def jobs_dir(self) -> Path:
@@ -180,6 +220,18 @@ def _yes(value: str) -> bool:
     return value.lower() in ("1", "yes", "true", "on")
 
 
+def _cloudflare_backups(get) -> tuple[tuple[str, str, str], ...]:
+    """(name, account ID, token) for each CLOUDFLARE_ACCOUNT_ID_n + CLOUDFLARE_API_TOKEN_n pair, n = 2 to 9."""
+    accounts = []
+    for n in range(2, 10):
+        account, token = get(f"CLOUDFLARE_ACCOUNT_ID_{n}", ""), get(f"CLOUDFLARE_API_TOKEN_{n}", "")
+        if bool(account) != bool(token):
+            raise ConfigError(f"Cloudflare account {n} needs both CLOUDFLARE_ACCOUNT_ID_{n} and CLOUDFLARE_API_TOKEN_{n}")
+        if account:
+            accounts.append((f"CLOUDFLARE_ACCOUNT_ID_{n}", account, token))
+    return tuple(accounts)
+
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -209,13 +261,20 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
         openai_api_key=get("OPENAI_API_KEY", ""),
         cloudflare_api_token=get("CLOUDFLARE_API_TOKEN", ""),
         cloudflare_account_id=get("CLOUDFLARE_ACCOUNT_ID", ""),
+        cloudflare_backup_accounts=_cloudflare_backups(get),
         data_dir=Path(get("CINEMORPH_DATA_DIR", str(PROJECT_ROOT / "data"))),
         assets_dir=Path(get("CINEMORPH_ASSETS_DIR", str(PROJECT_ROOT / "assets"))),
         llm_provider=provider("LLM_PROVIDER"),
-        tts_provider=provider("TTS_PROVIDER"),
+        # Free and unlimited, on this computer (the user's choice, 2026-12-07)
+        tts_provider=provider("TTS_PROVIDER", TTS_PROVIDERS, default="kokoro"),
+        kokoro_voice=get("KOKORO_VOICE", "af_heart"),
+        tts_fallback=provider("TTS_FALLBACK", TTS_FALLBACKS, default="kie"),
+        kie_tts_model=get("KIE_TTS_MODEL", "elevenlabs/text-to-speech-turbo-2-5"),
+        kie_tts_voice=get("KIE_TTS_VOICE", "Jessica"),
         planner_model=get("PLANNER_MODEL", "gemini-3.5-flash"),
         tts_model=get("TTS_MODEL", "gemini-3.8-flash-tts"),  # 2.5 preview TTS was retired
-        openai_text_model=get("OPENAI_TEXT_MODEL", "gpt-5-nano"),  # the cheapest (user's choice, 2026-12-02)
+        # More creative scripts than gpt-5-nano, for a little more (user's choice, 2026-12-06)
+        openai_text_model=get("OPENAI_TEXT_MODEL", "gpt-6-luna"),
         # All /audio/speech models shut down 2027-01-06; switch TTS_PROVIDER or the model before then.
         openai_tts_model=get("OPENAI_TTS_MODEL", "gpt-4o-mini-tts"),
         openai_voice=get("OPENAI_VOICE", "marin"),
@@ -223,7 +282,7 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
         image_provider=provider("IMAGE_PROVIDER", IMAGE_PROVIDERS, default="cloudflare"),
         image_model=get("IMAGE_MODEL", "gpt-image-2.6-flare"),  # gpt-image-1 was shut down 2026-10-23
         image_quality=get("IMAGE_QUALITY", "medium"),
-        cloudflare_image_model=get("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-4b"),
+        cloudflare_image_model=get("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-9b"),
         database_url=get("DATABASE_URL", ""),
         redis_url=get("REDIS_URL", ""),
         require_login=_yes(get("REQUIRE_LOGIN", "no")),

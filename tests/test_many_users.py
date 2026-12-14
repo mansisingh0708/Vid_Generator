@@ -165,7 +165,7 @@ def test_a_worker_runs_the_rounds_the_web_server_queues(tmp_path):
     def worker_takes_next():
         worker.work_on(worker_runner, queue, queue.pop(wait_seconds=1))
 
-    job_id = client.post("/api/jobs", json={"prompt": "a fox in an autumn forest"}).json()["id"]
+    job_id = client.post("/api/jobs", json={"prompt": "a fox in an autumn forest", "auto": False}).json()["id"]
     assert client.post(f"/api/jobs/{job_id}/resume").status_code == 409  # already queued
     worker_takes_next()
     job = client.get(f"/api/jobs/{job_id}").json()

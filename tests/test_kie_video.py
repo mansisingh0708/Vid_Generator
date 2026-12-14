@@ -8,7 +8,7 @@ from PIL import Image
 
 import core.media.kie_video as kie
 from core.media.kie_video import KieVideos
-from core.media.providers import ProviderError, VideoStillRunning, VideoTaskFailed
+from core.media.providers import MaybeBought, ProviderError, VideoStillRunning, VideoTaskFailed
 from shared.schemas import AspectRatio
 
 CLIP_URL = "https://tempfile.example/clip.mp4"
@@ -128,9 +128,10 @@ def test_submit_is_retried_only_when_kie_says_slow_down(keyframe):
 def test_other_submit_errors_are_never_resent(keyframe, code, message):
     server = FakeKie(create=[code, 200])
     videos, _ = make(server)
-    with pytest.raises(ProviderError, match=message):
+    with pytest.raises(ProviderError, match=message) as caught:
         videos.submit("a fox", keyframe, 5, AspectRatio.PORTRAIT)
     assert len(server.sent_to("/api/v1/jobs/createTask")) == 1
+    assert isinstance(caught.value, MaybeBought) == (code == 500)  # a clear "no" (402, 422) bought nothing
 
 
 def test_lost_connection_on_submit_warns_instead_of_resending(keyframe):
@@ -143,7 +144,7 @@ def test_lost_connection_on_submit_warns_instead_of_resending(keyframe):
         return server(request)
 
     videos = KieVideos("kie-test-key", client=httpx.Client(transport=httpx.MockTransport(flaky)), sleep=lambda s: None)
-    with pytest.raises(ProviderError, match="kie.ai/logs"):
+    with pytest.raises(MaybeBought, match="kie.ai/logs"):
         videos.submit("a fox", keyframe, 5, AspectRatio.PORTRAIT)
     assert len(server.sent_to("/api/v1/jobs/createTask")) == 1
 

@@ -1,16 +1,16 @@
-"""The 7 tools the director agent uses to make a video.
+"""The 7 tools the director uses to make a video.
 
     tools = VideoTools(services, jobs_dir)
     tools.plan_storyboard(job_id)
-    tools.request_user_review(job_id, "plan")   # the agent stops here until the user answers
+    tools.request_user_review(job_id, "plan")   # the director stops here until the user answers
 
 Every tool:
-1. takes a job ID, never raw prompts or file paths, so the agent cannot slip in
+1. takes a job ID, never raw prompts or file paths, so nothing can slip in
    unchecked text or another job's files;
 2. checks the job is at the right step. If not, it raises ToolError with a
-   message telling the agent what to do instead ("Agent decides, code enforces"
-   in architecture.txt);
-3. does the work, saves the job, and returns a short note for the agent.
+   message saying what must happen first (so a mistake in the order can never
+   skip a review or buy something too early);
+3. does the work, saves the job, and returns a short note for the director.
 
 Pictures, clips and the voice are slow, so those three tools start the work in
 the background and return a task ID at once. request_user_review("media") waits
@@ -21,6 +21,13 @@ The order of a normal job:
     write_script -> synthesize_voice + generate_image / generate_video for every scene
                  -> request_user_review("media")              -> user approves every scene
     render_final_video -> request_user_review("final_video")  -> user is happy
+
+An ``auto`` job (the web app's) has no plan review: plan_storyboard goes straight on to the
+script. Its "media" review approves itself without stopping: the user first sees the finished
+video, and changes anything from there (agent/reviews.py change_scenes).
+
+The job's status says what is happening now: PLANNING while the plan is being made,
+SCRIPTING while the script is being written, and so on.
 """
 
 import time
@@ -30,16 +37,17 @@ from typing import Literal
 
 from opentelemetry import context as trace_context
 
-from core.media.providers import VideoTaskFailed
+from core.media.providers import DailyLimitReached, MaybeBought, VideoTaskFailed
 from core.media.safety_check import UnsafeMedia
 from core.media.voice_synthesizer import synthesize_voice
-from core.pipeline import Services, download_scene_clip, draw_scene_picture, load_job, render_job, scene_prompt
+from core.pipeline import (Services, download_scene_clip, draw_scene_picture, load_job, render_job, scene_prompt,
+                           voice_speed)
 from core.planning.guardrails import GuardrailFailed, InputRejected
 from core.planning.prompt_planner import plan_storyboard
 from core.planning.script_writer import write_script
 from shared import metrics
 from shared.accounts import find_account, give_credits, take_credits
-from shared.config import CREDITS_PER_JOB, VIDEO_SCENE_SECONDS
+from shared.config import ADVERT_VOICE_STYLE, CREDITS_PER_JOB, VIDEO_SCENE_SECONDS
 from shared.events import EventLog
 from shared.job_store import editing_job
 from shared.paths import JobPaths
@@ -47,6 +55,19 @@ from shared.schemas import WORKING_STATUSES, Job, JobStatus, SceneMedia, SceneSt
 from shared.telemetry import tracer
 
 WAIT_FOR_USER = "Stop now and end your turn: you will be started again with the user's answer."
+
+
+def kept_scene_notice(scene: int, error: Exception) -> str:
+    """What the final page says when a change to a scene could not be made."""
+    reason = str(error).lower()
+    if isinstance(error, DailyLimitReached):
+        return (f"Scene {scene} was not changed: today's free pictures are used up, so it keeps the picture it "
+                "had. They start again at 00:00 UTC; ask for that change again after then.")
+    if isinstance(error, UnsafeMedia) or "flagged" in reason or "safety" in reason or "nsfw" in reason:
+        return (f"Scene {scene} was not changed: the picture service refused the new picture, so the scene keeps "
+                "what it had. Try describing the change in other words.")
+    return (f"Scene {scene} was not changed: the picture or clip service had a problem, so the scene keeps what "
+            "it had. No credits were taken for it. Ask for the change again in a minute.")
 
 
 class ToolError(Exception):
@@ -67,13 +88,14 @@ class VideoTools:
 
     def plan_storyboard(self, job_id: str) -> str:
         """Plan the job's scenes and style. Use it for a new job, or after the user asked for plan changes."""
-        job = self._load(job_id)
-        if job.status == JobStatus.STARTED:
-            feedback, previous_plan = None, None
-        elif job.status == JobStatus.AWAITING_PLAN_REVIEW and job.feedback:
-            feedback, previous_plan = job.feedback, job.plan
-        else:
-            raise ToolError(f"The job is '{job.status}'. Plan only a new job, or after the user asked for changes.")
+        with self._editing(job_id) as job:
+            new_job = job.plan is None and job.status in (JobStatus.STARTED, JobStatus.PLANNING)
+            changing = job.feedback and job.status in (JobStatus.AWAITING_PLAN_REVIEW, JobStatus.PLANNING)
+            if not new_job and not changing:
+                raise ToolError(f"The job is '{job.status}'. Plan only a new job, or after the user asked for changes.")
+            if job.status != JobStatus.PLANNING:  # already PLANNING: an earlier try stopped half-way
+                job.move_to(JobStatus.PLANNING)
+        feedback, previous_plan = job.feedback, job.plan  # both None for a new job
 
         try:
             plan = plan_storyboard(job.prompt, job.options, self.services.llm,
@@ -91,12 +113,13 @@ class VideoTools:
             raise ToolError(f"Planning stopped: {error} Try plan_storyboard once more.") from error
 
         with self._editing(job_id) as job:
-            job.move_to(JobStatus.PLANNING)
             job.plan = plan
             job.scenes = [SceneMedia(scene_index=s.index) for s in plan.segments]
             job.feedback = None
+            if job.options.auto:  # no plan review: straight on to the script
+                job.move_to(JobStatus.SCRIPTING)
         scenes = ", ".join(f"{s.index}: {s.type.value} {s.duration:g}s" for s in plan.segments)
-        return f"Plan ready ({scenes}). Next: request_user_review('plan')."
+        return f"Plan ready ({scenes}). Next: {'write_script' if job.options.auto else 'the plan review'}."
 
     # ── Tool 2 ─────────────────────────────────────────────────────────────
 
@@ -123,9 +146,17 @@ class VideoTools:
         job, segment = self._scene_to_make(job_id, scene, SceneType.IMAGE)
         paths, log = self._paths(job_id), self._log(job_id)
         target = paths.scene_file(scene, job.scene(scene).next_version, "png")
+        has_one = bool(job.scene(scene).versions)  # a redo: the scene already has a picture
 
         def work():
-            picture = draw_scene_picture(job, segment, self.services, target, log)
+            try:
+                picture = self._draw_for_redo(job, segment, target, log) if has_one else \
+                    draw_scene_picture(job, segment, self.services, target, log)
+            except Exception as error:
+                if not has_one:
+                    raise  # a new scene: without a picture there is no video, so it is tried again
+                self._keep_what_it_has(job_id, scene, error)  # a change that failed: keep the old picture
+                return
             with self._editing(job_id) as latest:
                 media = latest.scene(scene)
                 media.versions.append(paths.relative(picture))
@@ -160,9 +191,15 @@ class VideoTools:
             if keyframe is None and (job.options.use_keyframes or videos.needs_keyframe):
                 target = paths.scene_file(scene, media.next_version, "png")
                 try:
-                    keyframe = draw_scene_picture(job, segment, self.services, target, log)
-                except UnsafeMedia as error:
-                    raise ToolError(f"{error} Tell the user.") from error
+                    keyframe = (self._draw_for_redo(job, segment, target, log) if media.versions
+                                else draw_scene_picture(job, segment, self.services, target, log))
+                except Exception as error:
+                    if media.versions:  # a change that failed: nothing bought, the scene keeps its clip
+                        self._keep_what_it_has(job_id, scene, error)
+                        return f"Scene {scene} keeps what it had: {error}"
+                    self._scene_failed(job_id, scene, error)
+                    raise ToolError(f"Scene {scene}'s starting picture failed: {error} "
+                                    "Try generate_video again.") from error
 
             # 2. Take the credits from the owner's account, buy the clip, and save its task ID at once
             #    so it is never bought twice. A purchase that fails gives the credits back.
@@ -173,10 +210,17 @@ class VideoTools:
                 # shorter (e.g. 3 s): the film then shows the clip's first 3 s, so no timing changes.
                 task_id = videos.submit(scene_prompt(job, segment), keyframe, VIDEO_SCENE_SECONDS,
                                         job.options.aspect_ratio)
-            except Exception:
+            except Exception as error:  # e.g. the clip service is down
                 if self.charge_accounts and job.owner:
                     give_credits(self.jobs_dir, job.owner, videos.credits_per_clip)
-                raise
+                if media.versions:  # a change: the scene keeps the clip or picture it has
+                    self._keep_what_it_has(job_id, scene, error)
+                    return f"Scene {scene} keeps what it had: {error}"
+                if isinstance(error, MaybeBought):  # trying again by itself could pay twice: the user decides
+                    return self._pause_after_unclear_purchase(job_id, scene, error)
+                self._scene_failed(job_id, scene, error)
+                raise ToolError(f"Buying the clip for scene {scene} failed: {error} "
+                                "Try generate_video again.") from error
             with self._editing(job_id) as latest:
                 bought = latest.scene(scene)
                 bought.keyframe = paths.relative(keyframe) if keyframe else None
@@ -185,8 +229,8 @@ class VideoTools:
             metrics.VIDEO_CREDITS.labels(type(videos).__name__).inc(videos.credits_per_clip)
             log.log("video_submitted", scene=scene, task_id=task_id, credits=videos.credits_per_clip)
 
-        # 3. Wait for it in the background. A failed or unsafe clip is replaced by the scene's picture,
-        #    and the person gets their credits back (they did not get the clip they paid for).
+        # 3. Wait for it in the background. If it fails or is unsafe, a new scene shows its picture instead and
+        #    a changed scene keeps what it had. The person gets their credits back (they did not get the clip).
         target = paths.scene_file(scene, media.next_version, "mp4")
 
         def work():
@@ -195,18 +239,19 @@ class VideoTools:
                 fallback = False
             except VideoTaskFailed as error:
                 log.log("video_failed", scene=scene, task_id=task_id, error=str(error))
+                if media.versions:
+                    self._keep_what_it_has(job_id, scene, error)
+                    self._give_back_clip(job)
+                    return
                 file = keyframe or draw_scene_picture(job, segment, self.services,
                                                       paths.scene_file(scene, media.next_version, "png"), log)
                 fallback = True
-                if self.charge_accounts and job.owner:
-                    give_credits(self.jobs_dir, job.owner, videos.credits_per_clip)
+                self._give_back_clip(job)
             with self._editing(job_id) as latest:
                 done = latest.scene(scene)
                 done.versions.append(paths.relative(file))
                 done.is_fallback = fallback
                 done.status = SceneStatus.READY
-                if fallback:  # the clip was not delivered, so it does not count against this video's limit
-                    latest.credits_spent = max(0.0, latest.credits_spent - videos.credits_per_clip)
 
         return self._start(job_id, scene, work)
 
@@ -222,7 +267,9 @@ class VideoTools:
         paths, log = self._paths(job_id), self._log(job_id)
 
         def work():
-            result = synthesize_voice(job.script, job.options.voice, self.services.tts, self.services.llm, paths, log)
+            style = ADVERT_VOICE_STYLE if job.plan.advert else None  # an advert's narrator sounds energetic
+            result = synthesize_voice(job.script, job.options.voice, self.services.tts, self.services.llm, paths, log,
+                                      style=style, speed=voice_speed(job))
             with self._editing(job_id) as latest:
                 latest.script = result.script  # a line may have been shortened to fit its scene
                 latest.voice_file = paths.relative(result.voice_file)
@@ -258,11 +305,13 @@ class VideoTools:
     # ── Tool 7 ─────────────────────────────────────────────────────────────
 
     def request_user_review(self, job_id: str, what: Literal["plan", "media", "final_video"]) -> str:
-        """Pause and show the user the plan, all the scenes, or the final video."""
+        """Pause and show the user the plan, all the scenes, or the final video.
+        An ``auto`` job (JobOptions.auto) has no plan review, and its scene review approves itself
+        at once and the agent carries on, so the user's first stop is the finished video."""
         job = self._load(job_id)
 
         if what == "plan":
-            if job.status != JobStatus.PLANNING:
+            if job.status != JobStatus.PLANNING or job.plan is None:
                 raise ToolError(f"The job is '{job.status}'. Call plan_storyboard first.")
             with self._editing(job_id) as job:
                 job.move_to(JobStatus.AWAITING_PLAN_REVIEW)
@@ -272,6 +321,9 @@ class VideoTools:
             if job.status != JobStatus.GENERATING:
                 raise ToolError(f"The job is '{job.status}'. Make the scenes first.")
             self.wait_for_background_work(job_id)
+            if self._put_back_kept_scenes(job_id):  # some old words are back: say those lines again
+                self.synthesize_voice(job_id)
+                self.wait_for_background_work(job_id)
             job = self._load(job_id)
             not_ready = [s.scene_index for s in job.scenes if s.status not in (SceneStatus.READY, SceneStatus.APPROVED)]
             if not_ready:
@@ -279,6 +331,14 @@ class VideoTools:
                                 "Call generate_image / generate_video for them.")
             if not job.voice_file:
                 raise ToolError(f"The voice is not made (or failed: {job.last_error}). Call synthesize_voice.")
+            if job.options.auto:
+                with self._editing(job_id) as job:
+                    for scene in job.scenes:
+                        scene.status = SceneStatus.APPROVED
+                    job.needs_render = True  # a redo from the final video needs a new final video
+                    job.move_to(JobStatus.RENDERING)
+                self._log(job_id).log("auto_approved", review="media")
+                return "This video has no scene review: every scene is approved. Next: render_final_video."
             with self._editing(job_id) as job:
                 job.move_to(JobStatus.AWAITING_MEDIA_REVIEW)
             return f"The user is reviewing all the scenes. {WAIT_FOR_USER}"
@@ -313,7 +373,7 @@ class VideoTools:
                 job.resume_status = job.status
                 job.move_to(JobStatus.NEEDS_INPUT)
                 job.last_error = reason
-            elif job.status == JobStatus.STARTED:  # planning never finished; the user can resume or cancel
+            elif job.status == JobStatus.STARTED:  # planning never began; the user can resume or cancel
                 job.last_error = reason
 
     def resume(self, job_id: str) -> None:
@@ -326,6 +386,15 @@ class VideoTools:
             job.last_error = None
             job.over_budget_scene = None  # it is asked again if it is still too expensive
             job.credits_needed = 0.0
+
+    def note_error(self, job_id: str, error: str) -> None:
+        """A step broke in an unexpected way: logged, and kept on the job so the user is told the cause."""
+        try:
+            self._log(job_id).log("tool_failed", error=error)
+            with self._editing(job_id) as job:
+                job.last_error = error
+        except Exception:  # e.g. the job was deleted meanwhile: nothing to note it on
+            pass
 
     def log_event(self, job_id: str, kind: str, **details) -> None:
         """Add a line to the job's event log (used by the director)."""
@@ -379,6 +448,24 @@ class VideoTools:
         self._log(job_id).log("budget_pause", scene=scene, cost=cost, credits_left=job.credits_left)
         return f"Paused: {job.last_error} Nothing was bought. {WAIT_FOR_USER}"
 
+    def _pause_after_unclear_purchase(self, job_id: str, scene: int, error: MaybeBought) -> str:
+        """The clip service never said whether it took the order. The user decides whether to order again (Resume)."""
+        self.wait_for_background_work(job_id)
+        self._scene_failed(job_id, scene, error)
+        with self._editing(job_id) as job:
+            job.resume_status = job.status
+            job.move_to(JobStatus.NEEDS_INPUT)
+        return f"Paused: scene {scene}: {error} {WAIT_FOR_USER}"
+
+    def _give_back_clip(self, job: Job) -> None:
+        """A bought clip was not delivered: its credits go back to the owner, and it does not count
+        against this video's limit."""
+        cost = self.services.videos.credits_per_clip
+        if self.charge_accounts and job.owner:
+            give_credits(self.jobs_dir, job.owner, cost)
+        with self._editing(job.id) as latest:
+            latest.credits_spent = max(0.0, latest.credits_spent - cost)
+
     def _account_credits(self, job: Job) -> str:
         """" Your account has 32 credits." With accounts that is the person's own balance; on a
         computer without accounts it is the Kie.ai balance (free to ask). "" when nobody can say."""
@@ -394,9 +481,17 @@ class VideoTools:
         """The background work for a video scene that gets a still picture instead of a clip."""
         paths, log = self._paths(job.id), self._log(job.id)
         target = paths.scene_file(segment.index, job.scene(segment.index).next_version, "png")
+        has_one = bool(job.scene(segment.index).versions)
 
         def work():
-            picture = draw_scene_picture(job, segment, self.services, target, log)
+            try:
+                picture = self._draw_for_redo(job, segment, target, log) if has_one else \
+                    draw_scene_picture(job, segment, self.services, target, log)
+            except Exception as error:
+                if not has_one:
+                    raise
+                self._keep_what_it_has(job.id, segment.index, error)  # as in generate_image
+                return
             with self._editing(job.id) as latest:
                 media = latest.scene(segment.index)
                 media.keyframe = paths.relative(picture)
@@ -405,6 +500,66 @@ class VideoTools:
                 media.status = SceneStatus.READY
 
         return work
+
+    def _draw_for_redo(self, job: Job, segment: Segment, target: Path, log: EventLog) -> Path:
+        """A changed scene's new picture, tried twice (a flagged or failed picture often works the second
+        time). Used up for today: not tried again, as that cannot help."""
+        try:
+            return draw_scene_picture(job, segment, self.services, target, log)
+        except DailyLimitReached:
+            raise
+        except Exception as error:
+            log.log("redo_retry", scene=segment.index, error=str(error))
+            return draw_scene_picture(job, segment, self.services, target, log)
+
+    def _keep_what_it_has(self, job_id: str, scene: int, error: Exception) -> None:
+        """A scene the user asked to change could not get its new picture or clip (today's free pictures
+        are used up, the picture was refused, or a service failed). It keeps the picture or clip it has,
+        so the user's other changes are still made, and the page says why. Its old description and words
+        come back in _put_back_kept_scenes."""
+        self._log(job_id).log("kept_old_scene", scene=scene, reason=str(error))
+        with self._editing(job_id) as job:
+            media = job.scene(scene)
+            media.status = SceneStatus.READY
+            media.task_id = None  # nothing new was bought
+            if media.versions:  # what it shows is what it had: a still or a clip
+                segment = job.plan.segment(scene)
+                media.is_fallback = segment.type == SceneType.VIDEO and media.versions[-1].endswith(".png")
+            notice = kept_scene_notice(scene, error)
+            job.notice = f"{job.notice} {notice}" if job.notice else notice  # more than one scene may be kept
+
+    def _put_back_kept_scenes(self, job_id: str) -> bool:
+        """Scenes whose change could not be made go back to their old description, starting picture and
+        narration, to match what is on screen. Call it when no background work is running (the voice step
+        saves the script too). True if narration was put back, so the voice must be made again."""
+        paths, words_back = self._paths(job_id), False
+        with self._editing(job_id) as job:
+            for media in job.scenes:
+                before = media.before
+                if before is None or media.status not in (SceneStatus.READY, SceneStatus.APPROVED):
+                    continue
+                media.before = None
+                if len(media.versions) > before.versions:
+                    continue  # the change was made
+                job.plan.segment(media.scene_index).prompt = before.prompt
+                media.keyframe = before.keyframe
+                if before.words is not None:
+                    line = next(line for line in job.script.lines if line.scene_index == media.scene_index)
+                    line.text = before.words
+                    job.voice_file = None
+                    words_back = True
+                # A picture drawn for the failed change is set aside, or the next change would reuse it.
+                unused = paths.scene_file(media.scene_index, media.next_version, "png")
+                if unused.is_file():
+                    unused.replace(unused.with_name(f"{unused.stem}.unused{unused.suffix}"))
+        return words_back
+
+    def _scene_failed(self, job_id: str, scene: int, error: Exception) -> None:
+        """A new scene could not be made: noted on the job, so the agent tries again and the user sees why."""
+        self._log(job_id).log("background_failed", what=f"Scene {scene}", error=str(error))
+        with self._editing(job_id) as job:
+            job.scene(scene).status = SceneStatus.FAILED
+            job.last_error = f"Scene {scene}: {error}"
 
     def _start(self, job_id: str, what: int | str, work) -> str:
         """Run ``work`` in the background and return its task ID. ``what`` is a scene number or "voice"."""

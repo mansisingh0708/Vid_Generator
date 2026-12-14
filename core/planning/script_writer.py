@@ -19,6 +19,7 @@ from shared.schemas import Plan, Script, ScriptLine
 class LineDraft(BaseModel):
     scene_index: int
     text: str
+    stress: list[str] = []  # an advert: 1 to 3 words of the line the narrator punches (empty for a story)
 
 
 class ScriptDraft(BaseModel):
@@ -26,7 +27,7 @@ class ScriptDraft(BaseModel):
 
 
 def write_script(plan: Plan, prompt: str, llm: LLM, *, log: EventLog | None = None) -> Script:
-    system = load_prompt("script_writer")
+    system = load_prompt("advert_script" if plan.advert else "script_writer")
     request = _request_message(plan, prompt)
     problems: list[str] = []
     script = None
@@ -59,7 +60,7 @@ def write_script(plan: Plan, prompt: str, llm: LLM, *, log: EventLog | None = No
 def _shorten_long_lines(script: Script, plan: Plan, llm: LLM) -> Script:
     lines = []
     for line, scene in zip(script.lines, plan.segments):
-        least, most = word_range(scene.duration)
+        least, most = word_range(scene.duration, plan.advert)
         if len(line.text.split()) > most:
             try:
                 text = shorten_line(line.text, most, llm, min_words=least)
@@ -99,23 +100,30 @@ def rewrite_scene(plan: Plan, script: Script, scene_index: int, feedback: str, l
     line), so the narrator never describes something that is gone. None if only the look changes."""
     segment = plan.segment(scene_index)
     old_line = next(line for line in script.lines if line.scene_index == scene_index)
-    low, high = word_range(segment.duration)
+    low, high = word_range(segment.duration, plan.advert)
     request = (f'Scene description: "{segment.prompt}"\n'
                f'Narration: "{old_line.text}"\n'
                f'Feedback: "{feedback}"\n'
                f"A new narration line must have {low}–{high} words.")
     problems: list[str] = []
+    description, line = "", ""
 
     for _ in range(config.MAX_GUARDRAIL_RETRIES):
         change = llm.generate(load_prompt("scene_rewrite"), request + retry_note(problems), SceneChange)
         if not change.changes_action:
             return None
-        description, line = change.new_description.strip(), change.new_line.strip()
+        description, line = change.new_description.strip(), " ".join(change.new_line.split())
         words = len(line.split())
         if description and low <= words <= high:
             return description, line
         problems = [f"Give a description, and a narration line of {low}–{high} words (you wrote {words})."]
-    raise GuardrailFailed("Rewriting the scene", problems)
+    # The AI kept missing the word count. The user's change must still happen, so code makes it fit:
+    # a long line is cut, a short one is kept (a little quiet at the end of a scene is fine).
+    if not description:
+        return None  # no new description: only the picture changes, the words stay
+    if not line:
+        line = old_line.text
+    return description, cut_to_words(line, high, low) if len(line.split()) > high else line
 
 
 class NewLine(BaseModel):
@@ -127,7 +135,7 @@ def change_line(plan: Plan, script: Script, scene_index: int, note: str, llm: LL
     becomes a new line written by the AI that fits the scene's word limit."""
     segment = plan.segment(scene_index)
     old_line = next(line for line in script.lines if line.scene_index == scene_index)
-    low, high = word_range(segment.duration)
+    low, high = word_range(segment.duration, plan.advert)
     request = (f'Scene: "{segment.prompt}"\n'
                f'Narration now: "{old_line.text}"\n'
                f'The user\'s note: "{note}"\n'
@@ -142,6 +150,8 @@ def change_line(plan: Plan, script: Script, scene_index: int, note: str, llm: LL
         problems = [f"Your line has {words} words; write {low}–{high}."]
     if len(line.split()) > high:
         return cut_to_words(line, high, low)  # too long even now: code makes it fit
+    if line:
+        return line  # a little short: fine (the scene ends with a moment of music)
     raise GuardrailFailed(f"Changing the narration of scene {scene_index}", problems)
 
 
@@ -175,7 +185,8 @@ def _to_script(draft: ScriptDraft, plan: Plan) -> Script:
         if not 1 <= line.scene_index <= len(times):
             raise ValueError(f"there is no scene {line.scene_index}")
         start, end = times[line.scene_index - 1]
-        lines.append(ScriptLine(scene_index=line.scene_index, start=start, end=end, text=line.text.strip()))
+        lines.append(ScriptLine(scene_index=line.scene_index, start=start, end=end, text=line.text.strip(),
+                                stress=[word.strip() for word in line.stress if word.strip()][:3]))
     return Script(lines=lines)
 
 
@@ -188,7 +199,7 @@ def _request_message(plan: Plan, prompt: str) -> str:
         "",
     ]
     for scene in plan.segments:
-        low, high = word_range(scene.duration)
+        low, high = word_range(scene.duration, plan.advert)
         parts.append(
             f"Scene {scene.index} ({scene.type.value.upper()}, {scene.duration:g} s, "
             f"write {low}–{high} words): {scene.prompt}"

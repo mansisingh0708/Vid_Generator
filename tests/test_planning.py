@@ -9,7 +9,7 @@ from shared.schemas import JobOptions, Plan, SceneType
 from tests.fakes import FakeLLM
 
 IMAGE, VIDEO = SceneType.IMAGE, SceneType.VIDEO
-OPTIONS = JobOptions(duration_seconds=15)
+OPTIONS = JobOptions(duration_seconds=15, max_video_scenes=2)  # GOOD_DRAFT has 2 clips
 
 
 def draft(*scenes: tuple[SceneType, float]) -> PlanDraft:
@@ -59,7 +59,7 @@ def test_plan_retry_sends_the_problems_back():
     assert plan.total_duration == 15
     first, second = llm.calls_for(PlanDraft)
     assert "broke these rules" not in first.user
-    assert "VIDEO scenes (found 0)" in second.user
+    assert "Use exactly 2 VIDEO scene(s) (found 0)." in second.user
 
 
 def test_plan_gives_up_after_three_bad_attempts():
@@ -67,7 +67,7 @@ def test_plan_gives_up_after_three_bad_attempts():
     with pytest.raises(GuardrailFailed) as failure:
         plan_storyboard("space adventure", OPTIONS, llm)
     assert failure.value.stage == "Planning"
-    assert "VIDEO scenes (found 0)" in failure.value.problems[0]
+    assert "Use exactly 2 VIDEO scene(s) (found 0)." in failure.value.problems[0]
 
 
 def test_too_many_clips_and_a_wrong_total_are_fixed_without_asking_again(tmp_path):
@@ -102,13 +102,31 @@ def test_seconds_are_shared_evenly():
 
 def test_request_message_says_exactly_how_many_clips_with_an_example():
     llm = FakeLLM([GOOD_DRAFT])
-    plan_storyboard("space adventure", JobOptions(duration_seconds=15, max_video_scenes=4), llm)
+    plan_storyboard("space adventure", OPTIONS, llm)
+    assert "Use exactly 2 VIDEO scene(s), no more and no fewer" in llm.calls_for(PlanDraft)[0].user
     llm_one = FakeLLM([draft((VIDEO, 5), (IMAGE, 4), (IMAGE, 3), (IMAGE, 3))])
     plan_storyboard("space adventure", JobOptions(duration_seconds=15, max_video_scenes=1), llm_one)
-    assert "Use 1 to 4 VIDEO scene(s)" in llm.calls_for(PlanDraft)[0].user
     message = llm_one.calls_for(PlanDraft)[0].user
     assert "Use exactly 1 VIDEO scene(s)" in message
     assert "For example: 1 VIDEO scene(s) (5 s) + IMAGE scenes of 4 + 3 + 3 s = 15 s." in message
+
+
+def test_the_ai_is_asked_again_when_it_plans_fewer_clips_than_chosen():
+    """What happened with the magiie advert: 2 clips chosen, the AI planned 1."""
+    one_clip_draft = draft((IMAGE, 5), (VIDEO, 5), (IMAGE, 5))
+    llm = FakeLLM([one_clip_draft, GOOD_DRAFT])
+    plan = plan_storyboard("magiie advert", OPTIONS, llm)
+    assert [s.type for s in plan.segments].count(VIDEO) == 2
+    assert "Use exactly 2 VIDEO scene(s) (found 1)." in llm.calls_for(PlanDraft)[1].user
+
+
+def test_only_the_clips_that_fit_are_asked_for():
+    """4 clips chosen, but 15 s holds only 3 clips of 5 s."""
+    llm = FakeLLM([draft((VIDEO, 5), (VIDEO, 5), (VIDEO, 5))])
+    plan_storyboard("space adventure", JobOptions(duration_seconds=15, max_video_scenes=4), llm)
+    message = llm.calls_for(PlanDraft)[0].user
+    assert "Use exactly 3 VIDEO scene(s)" in message
+    assert "For example: 3 VIDEO scene(s) (15 s) = 15 s." in message
 
 
 def test_broken_ai_replies_count_as_attempts():

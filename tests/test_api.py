@@ -30,9 +30,38 @@ def wait_for(api, job_id) -> dict:
 
 
 def new_job(api, **body) -> str:
-    response = api[0].post("/api/jobs", json={"prompt": "a fox in an autumn forest", **body})
+    """A job that stops at all three reviews (most tests here check those). The web app's own
+    jobs are "auto": see test_a_prompt_goes_straight_to_the_finished_video."""
+    response = api[0].post("/api/jobs", json={"prompt": "a fox in an autumn forest", "auto": False, **body})
     assert response.status_code == 201, response.text
     return response.json()["id"]
+
+
+def test_a_prompt_goes_straight_to_the_finished_video(api):
+    """No plan or scene review: the first stop is the final video, where everything can be changed."""
+    client, _ = api
+    job_id = new_job(api, auto=True)
+    job = wait_for(api, job_id)
+    assert job["status"] == "awaiting_final_review", job["last_error"]
+    assert job["final_videos"] == ["output/final_v1.mp4"] and job["credits_spent"] == 16
+    assert job["render_settings"]["fast_paced"]  # an advert starts fast-paced
+    assert all(scene["status"] == "approved" for scene in job["scenes"])
+
+    # From the final video: a new picture for scene 1, and zoom in only. (An advert has no pace slider.)
+    settings = {**job["render_settings"], "motion": "zoom_in"}
+    assert client.post(f"/api/jobs/{job_id}/change", json={"speeds": {"2": 1.2}}).status_code == 409
+    response = client.post(f"/api/jobs/{job_id}/change", json={
+        "changes": {"1": "brighter colours"}, "settings": settings})
+    assert response.status_code == 200, response.text
+    job = wait_for(api, job_id)
+    assert job["status"] == "awaiting_final_review", job["last_error"]
+    assert job["final_videos"] == ["output/final_v1.mp4", "output/final_v2.mp4"]
+    assert len(job["scenes"][0]["versions"]) == 2 and job["script"]["lines"][1]["speed"] == 1.0
+    assert job["render_settings"]["motion"] == "zoom_in"
+
+    # Nothing changed: refused, and nothing is made.
+    assert client.post(f"/api/jobs/{job_id}/change", json={}).status_code == 409
+    assert client.post(f"/api/jobs/{job_id}/final").json()["status"] == "done"
 
 
 def test_a_whole_video_through_the_three_reviews(api):
@@ -78,7 +107,7 @@ def test_answering_the_wrong_review_is_refused(api):
     job_id = new_job(api)
     wait_for(api, job_id)
     response = client.post(f"/api/jobs/{job_id}/final")
-    assert response.status_code == 409 and "awaiting_plan_review" in response.json()["detail"]
+    assert response.status_code == 409 and "awaiting plan review" in response.json()["detail"]
 
 
 def test_cancel(api):
@@ -92,7 +121,7 @@ def test_cancel(api):
 def test_a_job_interrupted_by_a_restart_can_be_resumed(tmp_path):
     # Get a job to the middle of making its scenes, then "restart" the server.
     first = TestClient(create_app(JobRunner(tmp_path, preview=True)))
-    job_id = first.post("/api/jobs", json={"prompt": "a fox"}).json()["id"]
+    job_id = first.post("/api/jobs", json={"prompt": "a fox", "auto": False}).json()["id"]
     first.app.state.runner.wait(job_id, timeout=60)
     reviews.approve_plan(tmp_path, job_id)
     first.app.state.runner.tools(load_job(tmp_path, job_id)).write_script(job_id)  # now 'generating'

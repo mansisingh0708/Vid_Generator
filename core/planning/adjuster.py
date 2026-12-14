@@ -12,19 +12,29 @@ from pydantic import BaseModel, ValidationError
 
 from core.llm import LLM, load_prompt
 from core.planning.guardrails import InputRejected, check_input
-from shared.schemas import RenderSettings
+from shared.schemas import FONTS, MOTIONS, MUSIC_STYLES, TRANSITIONS, RenderSettings
 
-CAN_ADJUST = ("At this stage you can change: subtitle size (32 to 96), subtitle position (top, center, bottom), "
-              "and the transition between scenes.")
+CAN_ADJUST = ("At this stage you can change: subtitle size (32 to 96), subtitle font "
+              f"({', '.join(FONTS)}), subtitle position (top, center, bottom), the transition between scenes "
+              f"({', '.join(TRANSITIONS)}), how pictures move ({', '.join(MOTIONS)}), fast-paced on or off, "
+              f"background music on or off, its style ({', '.join(MUSIC_STYLES)}) and its volume, and the film look "
+              "(grain) on or off.")
 
 
 class AdjustDraft(BaseModel):
     """What the AI fills in. None means "the user did not ask to change this"."""
 
     font_size: int | None
+    font: Literal[FONTS] | None
     subtitle_position: Literal["bottom", "center", "top"] | None
-    transition: Literal["crossfade", "none"] | None
+    transition: Literal[TRANSITIONS] | None
     transition_duration: float | None
+    motion: Literal[MOTIONS] | None
+    fast_paced: bool | None
+    music: bool | None
+    music_style: Literal[MUSIC_STYLES] | None = None  # newer than the others: older callers may leave it out
+    music_volume: float | None
+    film_look: bool | None
 
 
 def read_adjust_request(text: str, current: RenderSettings, llm: LLM) -> RenderSettings:
@@ -36,6 +46,8 @@ def read_adjust_request(text: str, current: RenderSettings, llm: LLM) -> RenderS
     changes = llm.generate(load_prompt("adjust"), message, AdjustDraft).model_dump(exclude_none=True)
     if not changes:
         raise ValueError(f"I can't do that here. {CAN_ADJUST}")
+    if "music_style" in changes:
+        changes.setdefault("music", True)  # "hip-hop music" also means "music on"
     try:
         return RenderSettings.model_validate({**current.model_dump(), **changes})
     except ValidationError:

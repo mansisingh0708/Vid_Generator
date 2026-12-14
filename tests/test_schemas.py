@@ -147,10 +147,12 @@ def test_job_follows_the_happy_path():
     assert job.status == JobStatus.DONE
 
 
-def test_job_cannot_skip_the_plan_review():
+def test_a_job_with_no_plan_review_goes_on_to_the_script_but_skips_nothing_else():
     job = Job(prompt="space adventure", status=JobStatus.PLANNING)
     with pytest.raises(InvalidTransition, match="planning"):
-        job.move_to(JobStatus.SCRIPTING)
+        job.move_to(JobStatus.GENERATING)  # the script must be written first
+    job.move_to(JobStatus.SCRIPTING)  # an "auto" job: no plan review (agent/tools.py plan_storyboard)
+    assert job.status == JobStatus.SCRIPTING
 
 
 def test_job_cannot_render_straight_after_planning():

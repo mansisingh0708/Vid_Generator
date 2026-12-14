@@ -19,10 +19,21 @@ the other scenes. The style bible is added to every scene's prompt so the whole 
 consistent. Fill it in:
 
 - look: the visual style in one sentence (lighting, colour palette, camera feel), shaped by
-  the style preset.
+  the style preset. For Cinematic, Documentary or Vintage film it must read like a real
+  camera: natural light, true colours, a lens (e.g. "35mm lens, soft overcast daylight").
+  Never write "hyper-realistic", "8k", "ultra-detailed", "flawless", "perfect", "CGI" or
+  "render": those words make pictures look AI-made.
 - characters: every recurring character, with a NAME IN CAPS and a precise, unchanging
   description (age, clothing, colours, distinctive features). Leave empty if there are none.
 - world: the recurring places and objects, described precisely. Leave empty if not needed.
+
+## Background music
+
+Choose `music`, the background music that suits this product and its buyers best:
+"pop" (bouncy and catchy: everyday products, food, drinks), "house" (dance, stylish: fashion,
+beauty, nightlife), "hip_hop" (laid-back and confident: streetwear, sneakers, gadgets, young
+audiences), "tropical" (sunny and fun: summer, travel, sun care, fruit), "uplifting" (bright
+piano: tech, apps, finance, health, family) or "calm" (soft, no drums: luxury, wellness, sleep).
 
 ## Scene prompts
 

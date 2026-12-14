@@ -10,12 +10,13 @@ If the AI keeps breaking the rules, ``GuardrailFailed`` is raised.
 """
 
 import math
+from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
 from core.llm import LLM, LLMBadOutput, load_prompt
-from core.planning.guardrails import (GuardrailFailed, InputRejected, check_input, check_plan, retry_note,
-                                     video_scene_range)
+from core.planning.guardrails import (GuardrailFailed, InputRejected, check_input, check_plan, image_seconds,
+                                     retry_note, video_scene_range)
 from shared import config
 from shared.events import EventLog
 from shared.schemas import JobOptions, Plan, SceneType, Segment, StyleBible
@@ -37,6 +38,8 @@ class SceneDraft(BaseModel):
 class PlanDraft(BaseModel):
     style_bible: StyleBibleDraft
     scenes: list[SceneDraft]
+    # The background music that suits the product and mood (core/render/music.py). The user can change it.
+    music: Literal["pop", "house", "hip_hop", "tropical", "uplifting", "calm"] = "pop"
 
 
 def plan_storyboard(
@@ -58,7 +61,8 @@ def plan_storyboard(
     if feedback:
         _check_user_text(feedback, "feedback", llm, log)
 
-    system = load_prompt("planner")
+    advert = options.video_type == "advert"
+    system = load_prompt("advert_planner" if advert else "planner")
     request = _request_message(prompt, options, feedback, previous_plan)
     problems: list[str] = []
 
@@ -66,7 +70,7 @@ def plan_storyboard(
         message = request + retry_note(problems)
         fixes: list[str] = []
         try:
-            plan = _to_plan(llm.generate(system, message, PlanDraft))
+            plan = _to_plan(llm.generate(system, message, PlanDraft), advert)
             fixes = fix_plan(plan, options)
             problems = check_plan(plan, options, revising=bool(feedback)).problems
         except (LLMBadOutput, ValidationError) as error:
@@ -110,12 +114,13 @@ def fix_plan(plan: Plan, options: JobOptions) -> list[str]:
 
     images = [scene for scene in plan.segments if scene.type == SceneType.IMAGE]
     target = options.duration_seconds
-    lengths_ok = all(config.IMAGE_SCENE_MIN_SECONDS <= s.duration <= config.IMAGE_SCENE_MAX_SECONDS for s in images)
+    shortest, longest = image_seconds(options)
+    lengths_ok = all(shortest <= s.duration <= longest for s in images)
     total_ok = abs(plan.total_duration - target) <= config.DURATION_TOLERANCE_SECONDS
     if images and not (lengths_ok and total_ok):
         seconds_left = target - videos_kept * config.VIDEO_SCENE_SECONDS
         lengths = share_seconds(seconds_left, len(images))
-        if all(config.IMAGE_SCENE_MIN_SECONDS <= n <= config.IMAGE_SCENE_MAX_SECONDS for n in lengths):
+        if all(shortest <= n <= longest for n in lengths):
             for scene, length in zip(images, lengths):
                 scene.duration = float(length)
             notes.append(f"The still pictures now share {seconds_left} s, so the video lasts {target} s.")
@@ -136,30 +141,32 @@ def _check_user_text(text: str, kind: str, llm: LLM, log: EventLog | None) -> No
         raise InputRejected(result.problems)
 
 
-def _to_plan(draft: PlanDraft) -> Plan:
+def _to_plan(draft: PlanDraft, advert: bool = False) -> Plan:
     return Plan(
         style_bible=StyleBible(**draft.style_bible.model_dump()),
         segments=[
             Segment(index=number, type=scene.type, duration=scene.duration, prompt=scene.prompt)
             for number, scene in enumerate(draft.scenes, start=1)
         ],
+        advert=advert,
+        music_style=draft.music,
     )
 
 
 def _request_message(prompt: str, options: JobOptions, feedback: str | None, previous_plan: Plan | None) -> str:
     target = options.duration_seconds
     tolerance = config.DURATION_TOLERANCE_SECONDS
-    least_videos, most_videos = video_scene_range(options)
+    _, most_videos = video_scene_range(options)
+    shortest, longest = image_seconds(options)
     if most_videos == 0:
         video_rule = "- Use NO VIDEO scenes: this video is made of IMAGE scenes only."
     elif feedback:  # the user may ask for fewer clips, or none, but never more
         video_rule = (f"- Use at most {most_videos} VIDEO scene(s): each one is a paid clip. Keep the same number "
                       "unless the user asks for fewer or none; then turn those scenes into IMAGE scenes. "
                       f"Every VIDEO scene lasts exactly {config.VIDEO_SCENE_SECONDS} seconds.")
-    else:
-        how_many = f"exactly {most_videos}" if least_videos == most_videos else f"{least_videos} to {most_videos}"
-        video_rule = (f"- Use {how_many} VIDEO scene(s), never more: each one is a paid clip. "
-                      f"Every VIDEO scene lasts exactly {config.VIDEO_SCENE_SECONDS} seconds.")
+    else:  # the user chose how many clips: exactly that many
+        video_rule = (f"- Use exactly {most_videos} VIDEO scene(s), no more and no fewer: the user chose "
+                      f"{most_videos} paid clip(s). Every VIDEO scene lasts exactly {config.VIDEO_SCENE_SECONDS} seconds.")
     parts = [
         f'Video request: "{prompt}"',
         "",
@@ -169,9 +176,8 @@ def _request_message(prompt: str, options: JobOptions, feedback: str | None, pre
         "",
         "Rules:",
         video_rule,
-        f"- Every IMAGE scene lasts {config.IMAGE_SCENE_MIN_SECONDS}–{config.IMAGE_SCENE_MAX_SECONDS} seconds. "
-        "IMAGE scenes fill the rest of the time.",
-        f"- Add up the durations before you answer. {_example_layout(target, most_videos)}",
+        f"- Every IMAGE scene lasts {shortest}–{longest} seconds. IMAGE scenes fill the rest of the time.",
+        f"- Add up the durations before you answer. {_example_layout(target, most_videos, shortest)}",
         "- Every scene prompt must stand on its own. Never write 'as before', 'continuing' "
         "or refer to other scenes.",
     ]
@@ -189,19 +195,19 @@ def _request_message(prompt: str, options: JobOptions, feedback: str | None, pre
     return "\n".join(parts)
 
 
-def _example_layout(target: int, videos: int) -> str:
+def _example_layout(target: int, videos: int, shortest_image: int = config.IMAGE_SCENE_MIN_SECONDS) -> str:
     """A worked example, e.g. for 15 s with 1 clip:
-    "For example: 1 VIDEO scene (5 s) + IMAGE scenes of 4 + 3 + 3 s = 15 s." """
+    "For example: 1 VIDEO scene(s) (5 s) + IMAGE scenes of 4 + 3 + 3 s = 15 s."
+    ``videos`` always fits in ``target`` (video_scene_range makes sure of it). In an advert,
+    pictures are at least 3 s: 5 s left gives 3 + 3 s, 1 s over, which the rules allow."""
     seconds_left = target - videos * config.VIDEO_SCENE_SECONDS
-    while videos > 1 and (seconds_left < 0 or 0 < seconds_left < config.IMAGE_SCENE_MIN_SECONDS):
-        videos -= 1  # that many clips do not fit: show one fewer
-        seconds_left += config.VIDEO_SCENE_SECONDS
     parts = []
     total = videos * config.VIDEO_SCENE_SECONDS
     if videos:
         parts.append(f"{videos} VIDEO scene(s) ({total} s)")
     if seconds_left >= config.IMAGE_SCENE_MIN_SECONDS:
-        images = share_seconds(seconds_left, math.ceil(seconds_left / 4))  # pictures of about 4 s
+        # Pictures of about 4 s, none shorter than allowed.
+        images = [max(n, shortest_image) for n in share_seconds(seconds_left, math.ceil(seconds_left / 4))]
         parts.append(f"IMAGE scenes of {' + '.join(str(n) for n in images)} s")
         total += sum(images)
     return f"For example: {' + '.join(parts)} = {total} s."

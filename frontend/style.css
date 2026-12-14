@@ -387,6 +387,7 @@ input.slider:focus { box-shadow: none; }
   display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 4px;
   border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line);
 }
+.segmented.two { grid-template-columns: repeat(2, 1fr); }
 .segmented label { cursor: pointer; }
 .segmented span {
   display: block; text-align: center; padding: 7px 0; border-radius: 9px;
@@ -558,8 +559,9 @@ input.slider:focus { box-shadow: none; }
 .scene textarea { margin: 0; font-size: 14px; }
 .field-label { margin: 0; font-size: 12px; font-weight: 500; color: var(--muted); }
 .field-label textarea { margin-top: 5px; }
-.narration-box { border-color: rgba(124, 92, 255, .35); font-style: italic; }
 .narration-note { border-color: rgba(124, 92, 255, .35); }
+.pace output { color: var(--accent-ink); font-weight: 600; margin-left: 4px; }
+.pace input[type="range"] { width: 100%; margin: 6px 0 2px; }
 .field-label .muted { display: block; margin-top: 4px; font-style: italic; font-weight: 400; }
 .check { display: flex; align-items: center; font-weight: 500; color: var(--ink); margin: 0; }
 
@@ -580,8 +582,15 @@ details.card[open] > summary::after { content: "–"; }
 details.card .details-body { padding: 0 22px 20px; display: grid; gap: 14px; }
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; }
 .settings-grid label { margin: 0; }
-.narration-list { display: grid; gap: 12px; }
-.narration-list label { margin: 0; }
+.whole-video { display: grid; gap: 16px; }
+.whole-video .eyebrow { margin: 0; }
+.fast-toggle { align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 12px;
+  background: var(--accent-soft); border: 1px solid rgba(124, 92, 255, .35); cursor: pointer; }
+.fast-toggle input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
+.fast-toggle .muted { display: block; margin-top: 2px; font-weight: 400; }
+.toggles { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px 18px; }
+.toggles .check { align-items: flex-start; gap: 8px; }
+.toggles input { margin-top: 3px; flex: none; }
 
 .error-box { white-space: pre-wrap; background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font: 13px/1.5 var(--mono); color: var(--muted); margin: 0; }
 
@@ -625,4 +634,27 @@ details.card .details-body { padding: 0 22px 20px; display: grid; gap: 14px; }
   .job-head { flex-direction: column; }
   .stepper li:not(:last-child)::after { width: 18px; margin: 0 8px; }
   .inline-form { flex-direction: column; align-items: stretch; }
+}
+
+/* ── A video that stopped: what happened, in plain words (stoppedPanel in app.js) ── */
+.card.problem { display: flex; gap: 18px; align-items: flex-start; border-color: var(--amber-soft); }
+.problem-icon {
+  flex: none; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--amber-soft); color: var(--amber); font-weight: 800; font-size: 22px;
+}
+.problem-body { flex: 1; min-width: 0; }
+.problem-body h2 { margin: 2px 0 8px; }
+.problem-body p { margin: 0 0 10px; line-height: 1.55; }
+.problem-tip { background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+.problem-body .actions { margin-top: 14px; }
+.tech-details { margin-top: 14px; font-size: 13px; }
+.tech-details summary { cursor: pointer; color: var(--muted); margin-bottom: 8px; }
+
+/* ── Music ▶ Listen and the subtitle font sample (finalPanel in app.js) ── */
+.with-button { display: flex; gap: 8px; align-items: center; }
+.with-button select { flex: 1; min-width: 0; }
+.font-sample {
+  grid-column: 1 / -1; text-align: center; padding: 14px 12px; border-radius: 12px;
+  background: linear-gradient(135deg, #3b3355, #1c2a3a); color: #fff; font-size: 30px; line-height: 1.2;
+  -webkit-text-stroke: 1.5px #000; paint-order: stroke fill; text-shadow: 0 2px 0 #000;
 }

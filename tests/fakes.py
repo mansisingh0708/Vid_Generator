@@ -54,9 +54,11 @@ class FakeTTS:
 
     durations: list[float]
     spoken: list[str] = field(default_factory=list)  # the texts it was asked to say
+    styles: list[str | None] = field(default_factory=list)  # how it was asked to sound
 
-    def speak(self, text, voice):
+    def speak(self, text, voice, style=None):
         self.spoken.append(text)
+        self.styles.append(style)
         if not self.durations:
             raise AssertionError("FakeTTS ran out of durations")
         return silence(self.durations.pop(0)), 24000

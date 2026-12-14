@@ -2,7 +2,7 @@ import pytest
 
 import core.media.voice_synthesizer as voice_module
 from core.media.audio_sync import read_wav, wav_duration, write_wav
-from core.media.voice_synthesizer import VoiceTooLong, sample_rate_from, synthesize_voice
+from core.media.voice_synthesizer import sample_rate_from, synthesize_voice
 from core.planning.script_writer import ShortLine
 from shared.events import EventLog
 from shared.paths import JobPaths
@@ -83,7 +83,8 @@ def test_short_lines_are_padded_and_track_matches_the_video(paths, speed_ups):
     result = synthesize_voice(SCRIPT, "Kore", FakeTTS([2.5, 4.0]), FakeLLM(), paths)
     assert wav_duration(result.voice_file) == 8
     assert result.tts_calls == 2
-    assert result.script == SCRIPT  # nothing was shortened
+    assert [line.text for line in result.script.lines] == [line.text for line in SCRIPT.lines]  # nothing shortened
+    assert [line.spoken for line in result.script.lines] == [2.5, 4.0]  # how long each line really talks
     assert speed_ups == []          # nothing needed speeding up
 
 
@@ -115,19 +116,29 @@ def test_line_is_shortened_when_re_voicing_is_not_enough(paths, speed_ups, tmp_p
     assert line_2["shortened"] is True and line_2["action"] == "padded"
 
 
-def test_gives_up_if_still_too_long_after_shortening(paths, speed_ups):
-    tts = FakeTTS([2.5, 7.0, 7.0, 7.0, 7.0])
+def test_still_too_long_after_shortening_is_cut_by_code_and_never_stops_the_video(paths, speed_ups):
+    tts = FakeTTS([2.5, 7.0, 7.0, 7.0, 7.0, 7.0, 5.0])  # the AI's line is too long, then one cut by code fits
+    llm = FakeLLM([ShortLine(text="One astronaut dreams of the blue Earth")])
+    result = synthesize_voice(SCRIPT, "Kore", tts, llm, paths)
+    said = result.script.lines[1].text
+    assert said.startswith("One") and len(said.split()) < len(SCRIPT.lines[1].text.split())  # cut; subtitles match
+
+
+def test_a_line_that_never_fits_is_sped_up_instead_of_stopping(paths, speed_ups):
+    tts = FakeTTS([2.5, 7.0, 7.0, 7.0, 7.0, 7.0, 7.0, 7.0, 7.0, 7.0])  # always 7 s for a 5 s scene
     llm = FakeLLM([ShortLine(text="One astronaut dreams")])
-    with pytest.raises(VoiceTooLong, match="Line 2"):
-        synthesize_voice(SCRIPT, "Kore", tts, llm, paths)
+    result = synthesize_voice(SCRIPT, "Kore", tts, llm, paths)  # no error: the video carries on
+    assert result.voice_file.is_file()
 
 
-def test_gives_up_if_the_ai_cannot_shorten_the_line(paths, speed_ups):
-    tts = FakeTTS([2.5, 7.0, 7.0, 7.0])
+def test_a_line_the_ai_cannot_shorten_is_cut_by_code(paths, speed_ups):
+    tts = FakeTTS([2.5, 7.0, 7.0, 7.0, 4.0])
     longer = ShortLine(text=" ".join(["word"] * 30))
     llm = FakeLLM([longer, longer])  # two tries, both longer, not shorter
-    with pytest.raises(VoiceTooLong, match="could not be shortened"):
-        synthesize_voice(SCRIPT, "Kore", tts, llm, paths)
+    result = synthesize_voice(SCRIPT, "Kore", tts, llm, paths)  # the video carries on
+    original = SCRIPT.lines[1].text.split()
+    assert result.script.lines[1].text.split()[0] == original[0]
+    assert len(result.script.lines[1].text.split()) < len(original)
 
 
 def test_a_shortening_that_misses_the_limit_gets_a_second_try(paths, speed_ups):

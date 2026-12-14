@@ -19,7 +19,7 @@ from core.llm import LLM, LLMBadOutput, load_prompt
 from shared import config
 from shared.schemas import JobOptions, Plan, SceneType, Script
 
-MAX_INPUT_CHARS = 1000
+MAX_INPUT_CHARS = 2000  # a scene-by-scene advert idea needs room; the page and the API use the same limit
 TIME_TOLERANCE_SECONDS = 0.05
 
 _INJECTION = re.compile(
@@ -116,13 +116,22 @@ def _input_check_message(text: str, kind: str) -> str:
 
 
 def video_scene_range(options: JobOptions, revising: bool = False) -> tuple[int, int]:
-    """How many VIDEO scenes a plan may have: (least, most). The user chose up to
-    ``max_video_scenes`` clips; 0 means still pictures only, so then (0, 0).
+    """How many VIDEO scenes a plan may have: (least, most). A new plan has exactly
+    the ``max_video_scenes`` clips the user chose (0: still pictures only), or fewer
+    if that many do not fit in the video: each clip is 5 s, so 15 s holds at most 3.
     When the user asks for changes (``revising``) they may drop clips, so then
     the least is 0: fewer clips cost less, but never more than they chose."""
-    most = min(config.MAX_VIDEO_SCENES, options.max_video_scenes)
-    least = 0 if revising else min(config.MIN_VIDEO_SCENES, most)
+    clips_that_fit = options.duration_seconds // config.VIDEO_SCENE_SECONDS
+    most = min(config.MAX_VIDEO_SCENES, options.max_video_scenes, clips_that_fit)
+    least = 0 if revising else most
     return least, most
+
+
+def image_seconds(options: JobOptions) -> tuple[int, int]:
+    """How long a still picture may stay on screen: (shortest, longest). Adverts cut faster."""
+    if options.video_type == "advert":
+        return config.ADVERT_IMAGE_SCENE_MIN_SECONDS, config.ADVERT_IMAGE_SCENE_MAX_SECONDS
+    return config.IMAGE_SCENE_MIN_SECONDS, config.IMAGE_SCENE_MAX_SECONDS
 
 
 def check_plan(plan: Plan, options: JobOptions, revising: bool = False) -> GuardrailResult:
@@ -143,12 +152,10 @@ def check_plan(plan: Plan, options: JobOptions, revising: bool = False) -> Guard
                 f"Scene {scene.index} is a VIDEO of {scene.duration:g} s; "
                 f"VIDEO scenes must be exactly {config.VIDEO_SCENE_SECONDS} s."
             )
-        if scene.type == SceneType.IMAGE and not (
-            config.IMAGE_SCENE_MIN_SECONDS <= scene.duration <= config.IMAGE_SCENE_MAX_SECONDS
-        ):
+        shortest, longest = image_seconds(options)
+        if scene.type == SceneType.IMAGE and not shortest <= scene.duration <= longest:
             problems.append(
-                f"Scene {scene.index} is an IMAGE of {scene.duration:g} s; IMAGE scenes must be "
-                f"{config.IMAGE_SCENE_MIN_SECONDS}–{config.IMAGE_SCENE_MAX_SECONDS} s."
+                f"Scene {scene.index} is an IMAGE of {scene.duration:g} s; IMAGE scenes must be {shortest}–{longest} s."
             )
         match = _CONTINUITY_WORDS.search(scene.prompt)
         if match:
@@ -170,12 +177,22 @@ def check_plan(plan: Plan, options: JobOptions, revising: bool = False) -> Guard
 # ── Script ─────────────────────────────────────────────────────────────────
 
 
-def word_range(duration: float) -> tuple[int, int]:
-    """How many words a narration line of ``duration`` seconds may have."""
-    return (
-        math.ceil(duration * config.MIN_WORDS_PER_SECOND),
-        math.floor(duration * config.MAX_WORDS_PER_SECOND),
-    )
+def word_range(duration: float, advert: bool = False) -> tuple[int, int]:
+    """How many words a narration line of ``duration`` seconds may have. An advert talks
+    faster, with no calm pauses: word_range(3) == (5, 6), word_range(3, advert=True) == (6, 7).
+    A quicker voice (config.VOICE_PACE, e.g. Kokoro) gets that many times more words."""
+    pace = voice_pace(advert)
+    low, high = ((config.ADVERT_MIN_WORDS_PER_SECOND, config.ADVERT_MAX_WORDS_PER_SECOND) if advert
+                 else (config.MIN_WORDS_PER_SECOND, config.MAX_WORDS_PER_SECOND))
+    return math.ceil(duration * low * pace), math.floor(duration * high * pace)
+
+
+def voice_pace(advert: bool = False) -> float:
+    """How much quicker than OpenAI's "marin" the chosen voice (TTS_PROVIDER) talks, in a story or an advert."""
+    provider = config.get_settings().tts_provider
+    if advert and provider in config.ADVERT_VOICE_PACE:
+        return config.ADVERT_VOICE_PACE[provider]
+    return config.VOICE_PACE.get(provider, 1.0)
 
 
 def scene_times(plan: Plan) -> list[tuple[float, float]]:
@@ -199,7 +216,7 @@ def check_script(script: Script, plan: Plan) -> GuardrailResult:
     for line, scene, (start, end) in zip(script.lines, plan.segments, scene_times(plan)):
         if abs(line.start - start) > TIME_TOLERANCE_SECONDS or abs(line.end - end) > TIME_TOLERANCE_SECONDS:
             problems.append(f"Line {line.scene_index} must run {start:g}–{end:g} s (got {line.start:g}–{line.end:g} s).")
-        low, high = word_range(scene.duration)
+        low, high = word_range(scene.duration, plan.advert)
         words = len(line.text.split())
         if not low <= words <= high:
             problems.append(f"Line {line.scene_index} ({scene.duration:g} s) has {words} words; write {low}–{high}.")

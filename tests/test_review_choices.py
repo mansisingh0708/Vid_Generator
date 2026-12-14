@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 
 from agent import reviews
-from agent.director import SimpleDirector, run_round
+from agent.director import run_round
 from agent.tools import VideoTools
 from core.media.fake_providers import FakeImages, FakePlanner, FakeVideos, FakeVoice
 from core.pipeline import Services, load_job, save_job, scene_prompt
@@ -35,7 +35,7 @@ def setup(tmp_path):
 def run(setup) -> Job:
     """One director round, then the job."""
     tools, job_id, jobs_dir = setup
-    run_round(tools, job_id, SimpleDirector(jobs_dir, job_id))
+    run_round(tools, job_id)
     tools.wait_for_background_work(job_id)
     return load_job(jobs_dir, job_id)
 
@@ -67,10 +67,11 @@ def test_adjust_renders_again_with_the_new_settings(setup):
 
 
 def test_redo_pauses_before_going_over_budget_then_buys_if_the_user_agrees(setup):
+    """Review 2. (From the final video a clip change raises the limit itself: the page says it costs 16.)"""
     tools, job_id, jobs_dir = setup
-    to_final_review(setup)
+    to_media_review(setup)
 
-    reviews.redo_scenes(jobs_dir, job_id, tools.services.llm, {VIDEO_SCENE: "slower movement"})
+    reviews.review_scenes(jobs_dir, job_id, tools.services.llm, {VIDEO_SCENE: "slower movement"})
     job = run(setup)
     assert job.status == JobStatus.NEEDS_INPUT and job.credits_needed == 16
     assert len(tools.services.videos.submitted) == 1
@@ -81,13 +82,13 @@ def test_redo_pauses_before_going_over_budget_then_buys_if_the_user_agrees(setup
     assert len(tools.services.videos.submitted) == 2 and job.credits_spent == 32
 
     reviews.review_scenes(jobs_dir, job_id, tools.services.llm)
-    assert run(setup).final_videos[-1] == "output/final_v2.mp4"
+    assert run(setup).final_videos[-1] == "output/final_v1.mp4"
 
 
 def test_over_budget_user_can_take_a_still_picture_instead(setup):
     tools, job_id, jobs_dir = setup
-    to_final_review(setup)
-    reviews.redo_scenes(jobs_dir, job_id, tools.services.llm, {VIDEO_SCENE: "slower movement"})
+    to_media_review(setup)
+    reviews.review_scenes(jobs_dir, job_id, tools.services.llm, {VIDEO_SCENE: "slower movement"})
     run(setup)
 
     reviews.answer_budget(jobs_dir, job_id, "picture")
@@ -177,9 +178,9 @@ def test_files_of_an_expired_job_are_deleted_after_7_days_unless_kept(tmp_path, 
 def test_over_budget_user_can_keep_the_clip_they_have(setup):
     """Asked for by the user (2026-12-02): besides buying or a picture, keep the clip as it is."""
     tools, job_id, jobs_dir = setup
-    to_final_review(setup)
+    to_media_review(setup)
     old_clip = load_job(jobs_dir, job_id).scene(VIDEO_SCENE).versions[-1]
-    reviews.redo_scenes(jobs_dir, job_id, tools.services.llm, {VIDEO_SCENE: "slower movement"})
+    reviews.review_scenes(jobs_dir, job_id, tools.services.llm, {VIDEO_SCENE: "slower movement"})
     assert "spending limit is 16 credits and it has used 16" in run(setup).last_error
 
     reviews.answer_budget(jobs_dir, job_id, "keep")
@@ -210,9 +211,9 @@ def count_spoken(tools) -> list[str]:
     spoken = []
     speak = tools.services.tts.speak
 
-    def recording(text, voice):
+    def recording(text, voice, style=None):
         spoken.append(text)
-        return speak(text, voice)
+        return speak(text, voice, style)
 
     tools.services.tts.speak = recording
     return spoken

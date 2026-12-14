@@ -10,12 +10,18 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol, TypeVar
 
+import httpx
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel, ValidationError
 
+from core.media.providers import ProviderError
 from shared.config import PROJECT_ROOT, RATE_LIMIT_BACKOFF_SECONDS, get_settings
 T = TypeVar("T", bound=BaseModel)
+
+# What an AI service raises when it cannot answer at all: OpenAI refused the request (e.g. "flagged"),
+# the network or a timeout failed, or Gemini sent an error. Busy services were already retried.
+SERVICE_ERRORS = (ProviderError, httpx.HTTPError, errors.APIError)
 
 PROMPTS_DIR = PROJECT_ROOT / "prompts"
 TRANSIENT_RETRY_WAITS = RATE_LIMIT_BACKOFF_SECONDS  # 5, 10, 20, 40 s: Gemini's "high demand" 503s can last a minute

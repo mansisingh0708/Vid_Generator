@@ -38,7 +38,7 @@ from core.media.voice_synthesizer import TTS, VoiceResult, default_tts, synthesi
 from core.planning.prompt_planner import plan_storyboard
 from core.planning.script_writer import write_script
 from core.render.renderer import render_video
-from shared.config import VIDEO_SCENE_SECONDS
+from shared.config import ADVERT_VOICE_STYLE, FAST_PACED_VOICE_SPEED, PHOTO_STYLES, REALISM_PROMPT, VIDEO_SCENE_SECONDS
 from shared.events import EventLog
 from shared.job_store import load_job, save_job  # noqa: F401  (others import them from here)
 from shared.paths import JobPaths
@@ -114,7 +114,8 @@ def run_pipeline(
             if needs_voice:
                 say("Voicing the script...")
                 voice = pool.submit(
-                    synthesize_voice, job.script, job.options.voice, services.tts, services.llm, paths, log
+                    synthesize_voice, job.script, job.options.voice, services.tts, services.llm, paths, log,
+                    style=ADVERT_VOICE_STYLE if job.plan.advert else None, speed=voice_speed(job),
                 )
             try:
                 _make_scenes(job, missing, services, paths, log, save, say, pool)
@@ -135,6 +136,15 @@ def run_pipeline(
     save()
     log.log("render", file=job.final_videos[-1], credits_spent=job.credits_spent)
     return job
+
+
+def voice_speed(job: Job) -> float:
+    """How much quicker than its natural pace the narrator speaks. An advert always speaks at the
+    voice's own pace (the user chose Kokoro at 1.0, 2026-12-08: sped-up lines sounded rushed);
+    a fast-paced story is 10% quicker."""
+    if job.plan and job.plan.advert:
+        return 1.0
+    return FAST_PACED_VOICE_SPEED if job.render_settings.fast_paced else 1.0
 
 
 def render_job(job: Job, paths: JobPaths, size: tuple[int, int] | None = None) -> Path:
@@ -319,9 +329,12 @@ def _check_spending(job: Job, videos: VideoProvider, paths: JobPaths, approve: C
 
 def scene_prompt(job: Job, segment: Segment) -> str:
     """The style bible + the scene's description, + the user's change request if they rejected it.
+    Photo styles also ask for a real-camera look (REALISM_PROMPT), so it looks less AI-made.
     Image models like to paint words they see in a prompt, so the prompt says not to."""
     prompt = f"{job.plan.style_bible.as_prompt_prefix()} {segment.prompt}"
     feedback = job.scene(segment.index).feedback
     if feedback:
         prompt += f" Change from the previous version: {feedback}"
+    if job.options.style_preset in PHOTO_STYLES:
+        prompt += f" {REALISM_PROMPT}"
     return prompt + " No text, letters, captions or subtitles anywhere in the picture."

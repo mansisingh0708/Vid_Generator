@@ -2,7 +2,7 @@
 
 **AI text-to-video generation with a human in the loop.**
 
-Type an idea like *"Make a 15-second video about a space adventure"* and CineMorph plans the scenes, generates images and video clips, writes and voices a narration, and edits it all into a finished MP4 (**1920×1080, 16:9** by default, the shape Seedance clips come in; 9:16 and 1:1 also work). You get to approve or correct the work at three checkpoints along the way.
+Type an idea like *"Make a 15-second video about a space adventure"* and CineMorph plans the scenes, generates images and video clips, writes and voices a narration, and edits it all into a finished MP4 (**1920×1080, 16:9** by default, the shape Seedance clips come in; 9:16 and 1:1 also work). In the web app the prompt goes straight to the finished video with no stops; then you change anything you like, scene by scene. (Jobs made with `"auto": false` still stop at all three checkpoints below.)
 
 > **Status:** all 10 build phases are written, plus the setup for many users (login, limits, queue and
 > workers, Postgres, Redis, monitoring, load test, Docker deployment).
@@ -19,7 +19,7 @@ Prompt + options ─► 🛑 Input guardrail ─► 📋 Plan storyboard + style
                          📝 Write timed script ─► 🛑 Script guardrail
                                                             │
                          ┌──────────────────────────────────┴───────────────┐
-             🎙️ Voice, line by line (Gemini TTS + FFmpeg fit)    🎨🎥 Generate ALL scenes (Kie.ai)
+             🎙️ Voice, line by line (Kokoro + FFmpeg fit)        🎨🎥 Generate ALL scenes (Kie.ai)
                          │                                                  │
                          │                     🧑 Checkpoint 2: batch-review every scene,
                          │                        regenerate only the rejected ones
@@ -34,13 +34,15 @@ Prompt + options ─► 🛑 Input guardrail ─► 📋 Plan storyboard + style
 
 1. **Job options**: you pick a style preset, a voice and an aspect ratio (9:16, 16:9 or 1:1) along with your prompt.
 2. **Guardrails** check every piece of text you type, including feedback at the review screens. They reject unsafe content and prompt injection. They also check the AI's output: scene counts and durations, and script pacing (1.5–2.2 words/sec, no gaps or overlaps). If a check fails, that step is retried up to 3 times; a script whose lines are still too long then has just those lines shortened.
-3. **Planning**: Gemini breaks the prompt into IMAGE scenes (2–5 s) and VIDEO scenes (5 s each, 1–4 of them). It also writes a **style bible** describing the look and the recurring characters. This text is added to every generation prompt so the scenes look like one video.
+3. **Planning**: the text AI (OpenAI by default) breaks the prompt into IMAGE scenes (2–5 s; 3–4 s in an advert) and VIDEO scenes (5 s each, 0–4 of them). It also writes a **style bible** describing the look and the recurring characters. This text is added to every generation prompt so the scenes look like one video.
 4. **Checkpoint 1** happens before any paid generation and shows the estimated credit cost. A wrong plan costs nothing.
 5. **Media and voice are generated at the same time, as real background tasks.**
    - All scenes are sent together and polled together.
-   - Images come from OpenAI GPT Image. Video clips come from Seedance 1.0 Pro Fast on Kie.ai, which animates a keyframe image of the scene (uploaded to Kie.ai's free file store first).
+   - Images come from Cloudflare FLUX.2 klein 9B (free daily allowance of about 7 pictures, then the 4B model for a few more; OpenAI GPT Image can be chosen instead). Video clips come from Seedance 1.0 Pro Fast on Kie.ai, which animates a keyframe image of the scene (uploaded to Kie.ai's free file store first).
+   - To look less AI-made, the photo styles (Cinematic, Documentary, Vintage film) add `REALISM_PROMPT` to every picture prompt: real camera, natural light, real textures, small imperfections. The planner is told not to use "hyper-realistic", "8k", "glossy" or "perfect", the words that produce the smooth AI look.
    - Every request has a time limit and waits progressively longer before retrying when rate-limited, and each result is downloaded as soon as it's ready.
-   - If a video scene fails, an image with a zoom effect takes its place, marked in the gallery.
+   - If a video scene fails, an image with a zoom effect takes its place, marked in the gallery. If a *change* to a finished scene fails, the scene keeps the picture or clip, description and narration it had, and the page says so.
+   - A clip order that got no clear answer (a lost connection) is never sent again by itself: the job pauses and you decide, so a clip is not paid for twice.
    - Generated media gets a free safety check (OpenAI moderation): every picture as soon as it's made (a flagged one is redrawn once, then the job stops), and 3 frames of every clip (a flagged clip is swapped for the scene's picture, never bought again).
 6. **The voice is generated one line at a time.** Each narration line is placed in its own time slot. A line is spoken at the voice's natural speed and sped up by at most 10%, and any leftover time is filled with silence, so the voice and subtitles never drift apart.
 7. **Checkpoint 2** shows all scenes in one gallery. You leave feedback per scene and only the rejected scenes are regenerated, for up to 3 rounds. After that you can keep a scene as it is, swap in an image with zoom, or cancel the job.
@@ -50,12 +52,18 @@ Prompt + options ─► 🛑 Input guardrail ─► 📋 Plan storyboard + style
    - Still images get Ken Burns motion.
    - Scenes are joined with crossfades.
    - Wrapped, animated subtitles are burned in.
-   - The narration is added. Background music is optional and currently not used (it would be an MP3 you supply, not AI-made).
-9. **Checkpoint 3**: you can download the video, redo one scene, or change render settings.
+   - The narration and **background music** are added. The music is your own `assets/bgMusic.mp3` if you add one; otherwise it is made in code for each video (`core/render/music.py`, free): upbeat drums, bass and chords for an advert, calm chords for a story. It gets quieter while the voice speaks.
+   - A **film look** is added while FFmpeg encodes: slightly calmer colours, darker corners like a real lens and a light moving grain, so the AI pictures look less clean and more like a camera. It adds no noticeable render time.
+9. **Checkpoint 3**: you can download the video, or change anything and press one button (`POST /change`, `agent/reviews.py` `change_scenes`):
+   - Under each scene, the same boxes as Checkpoint 2: change the picture or clip, change the narration (say how, or type the words), a **pace slider** for the line (0.8× to 1.3×), and a checkbox to turn a picture into a moving clip (paid) or a clip into a still picture (free).
+   - For the whole video: **fast-paced** (quick cuts, punchy zooms, captions a few words at a time, a 10% quicker voice; on by default for adverts), subtitle font, size and position, transitions (crossfade, white flash, none), how pictures move (mixed, zoom in, zoom out, pan, none), background music on/off and its volume, and the film look on/off.
+   - Only what changed is made again. A new pace or fast-paced re-times the voice already made: no new voice calls.
    - Redoing a scene also rewrites and re-voices its narration line if what happens in the scene changes.
-   - "Adjust" requests are mapped to a fixed set of `RenderSettings` (font size, subtitle position, transitions).
+   - "Adjust" in plain words is mapped to the same fixed set of `RenderSettings`.
 
-A single **Director Agent**, built as a **LangGraph** graph (`choose → act → choose …`, with a `wait_for_user` node for the human-in-the-loop pause), runs the pipeline through the 7 tools below (plain Python methods of `VideoTools` in `agent/tools.py`).
+**No reviews until the end (`JobOptions.auto`, the web app's default):** `plan_storyboard` goes straight on to the script, and `request_user_review("media")` approves itself, so one round goes from the prompt to the finished video.
+
+A single **director**, built as a **LangGraph** graph (`choose → act → choose …`, with a `wait_for_user` node for the human-in-the-loop pause), runs the 7 tools below in a fixed order. Plain code picks each next step from the saved job (`usual_next_step` in `agent/director.py`); the AI is used only inside the tools, for the creative work. The tools are plain Python methods of `VideoTools` in `agent/tools.py`, and each one checks that it is allowed to run now.
 
 | # | Tool | Wraps |
 |---|----------|-------|
@@ -65,13 +73,13 @@ A single **Director Agent**, built as a **LangGraph** graph (`choose → act →
 | 4 | `generate_video` | `core/media/kie_video.py` |
 | 5 | `synthesize_voice` | `core/media/voice_synthesizer.py` |
 | 6 | `render_final_video` | `core/render/*` |
-| 7 | `request_user_review` | Pauses the agent; the frontend shows a review panel |
+| 7 | `request_user_review` | Pauses the director; the frontend shows a review panel (an `auto` job pauses only for the final video) |
 
 Tools 3–5 start background tasks and return a task ID straight away instead of blocking.
 
 ### Reliability
 
-- **Jobs are stored in SQLite**, so a server restart loses nothing. Jobs that were waiting for review stay waiting, and jobs that were mid-generation can resume.
+- **Jobs are stored in a database** (SQLite, or Postgres with Docker), so a server restart loses nothing. Jobs that were waiting for review stay waiting, and jobs that were mid-generation can resume.
 - **Every job has its own folder**, `data/jobs/{job_id}/`. Files are versioned (`scene_3_v2.mp4`) and never overwritten.
 - **Every job has a credit budget**, and the job pauses before any call that would exceed it.
 - **Every failure case has a defined outcome**: timeouts, rate limits, repeated guardrail failures, cancellation and expiry.
@@ -89,10 +97,10 @@ Tools 3–5 start background tasks and return a task ID straight away instead of
 | Many users | Accounts with credits, a per-minute request limit, Redis queue + worker processes |
 | Monitoring | Prometheus metrics, Grafana dashboard, OpenTelemetry traces in Jaeger |
 | Load testing | Locust (`loadtest/`) |
-| Agent | LangGraph director + the 7 tools |
-| Planning & script | OpenAI `gpt-5-nano`, the cheapest (Responses API, strict JSON); set `OPENAI_TEXT_MODEL=gpt-6-luna` for the newer one; Gemini 3.5 Flash with `LLM_PROVIDER=gemini` |
-| Voice | OpenAI `gpt-4o-mini-tts`, voice "marin" (shut down by OpenAI on 2027-01-06); Gemini TTS with `TTS_PROVIDER=gemini` |
-| Images / keyframes | FLUX.2 klein 4B on Cloudflare Workers AI (free daily allowance, 1360×768 for 16:9); OpenAI GPT Image with `IMAGE_PROVIDER=openai` |
+| Director | LangGraph graph that runs the 7 tools in a fixed order |
+| Planning & script | OpenAI `gpt-6-luna`, for more creative scripts (Responses API, strict JSON); set `OPENAI_TEXT_MODEL=gpt-5-nano` for the cheapest; Gemini 3.5 Flash with `LLM_PROVIDER=gemini` |
+| Voice | Kokoro 82M, free, on your own computer (the default). `TTS_PROVIDER=openai` (`gpt-4o-mini-tts`, shut down by OpenAI on 2027-01-06), `gemini` or `kie` (ElevenLabs, paid) choose another; ElevenLabs on Kie.ai is the backup for OpenAI and Gemini |
+| Images / keyframes | FLUX.2 klein 9B on Cloudflare Workers AI (more realistic; the free daily allowance covers about 7 pictures, 1360×768 for 16:9). When that runs out, FLUX.2 klein 4B makes the picture from what is left (a few more), then Cloudflare refuses until 00:00 UTC. `CLOUDFLARE_IMAGE_MODEL=@cf/black-forest-labs/flux-2-klein-4b` makes 4B the only model (60–100 pictures a day, more AI-looking). OpenAI GPT Image with `IMAGE_PROVIDER=openai` |
 | Video | Kie.ai: Seedance 1.0 Pro Fast image-to-video, 5 s at 720p, 16 credits a clip |
 | HTTP | httpx |
 | Editing | MoviePy (exact version pinned), FFmpeg / FFprobe |
@@ -113,7 +121,7 @@ prompts/    the instructions given to the AI
 core/       the real work: planning/, media/, render/, pipeline.py
 agent/      the 7 tools, the user's answers, the director
 api/        FastAPI server, login and limits, the Redis job queue and its workers
-frontend/   the web page (index.html, style.css, app.js): log in, then the three reviews
+frontend/   the web page (index.html, style.css, app.js): log in, make a video, change it at the end
 evals/      quality metrics, timing and end-to-end checks
 scripts/    command-line tools
 tests/      unit and integration tests
@@ -169,8 +177,6 @@ To stop: press `Ctrl+C`. Your jobs are saved and are still there next time.
 3. Start the server with `uv run python -m api.app --real` instead.
 
 Each video clip costs 16 Kie.ai credits. A job pauses and asks you before it would go over its limit.
-
-Add `--real` to either one for real AI. A stopped job carries on with `--resume JOB_ID`.
 
 ### With Docker: the full setup for many users
 

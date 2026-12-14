@@ -12,14 +12,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent import reviews
-from agent.director import SimpleDirector, run_round
+from agent.director import run_round
 from agent.tools import VideoTools
 from api import payments
 from api.app import create_app
 from api.job_queue import JobQueue
 from api.runner import JobRunner
 from core.media.fake_providers import FakeImages, FakePlanner, FakeVideos, FakeVoice
-from core.media.providers import ProviderError, VideoTaskFailed
+from core.media.providers import MaybeBought, ProviderError, VideoTaskFailed
 from core.planning.guardrails import InputVerdict
 from core.pipeline import Services, load_job, save_job
 from shared.accounts import create_account, find_account, give_credits, make_token, take_credits
@@ -86,9 +86,9 @@ def owned_job(tmp_path):
 
 
 def make_scenes(jobs_dir, job_id, tools) -> Job:
-    run_round(tools, job_id, SimpleDirector(jobs_dir, job_id))  # plan
+    run_round(tools, job_id)  # plan
     reviews.approve_plan(jobs_dir, job_id)
-    run_round(tools, job_id, SimpleDirector(jobs_dir, job_id))  # script, voice, scenes (buys the clip)
+    run_round(tools, job_id)  # script, voice, scenes (buys the clip)
     tools.wait_for_background_work(job_id)
     return load_job(jobs_dir, job_id)
 
@@ -122,9 +122,37 @@ def test_too_few_credits_pauses_before_buying(owned_job):
 @needs_ffmpeg
 def test_a_failed_purchase_gives_the_credits_back(owned_job):
     jobs_dir, job_id, tools = owned_job
-    with pytest.raises(ProviderError):  # the server shows this on the job (api/runner.py, run_round)
-        make_scenes(jobs_dir, job_id, tools(BrokenVideos()))
+    job = make_scenes(jobs_dir, job_id, tools(BrokenVideos()))  # the director tries a few times, then stops
+    assert "Kie.ai is down" in job.last_error
+    assert find_account(jobs_dir, SAM).credits == 48  # every failed purchase gave its credits back
+
+
+class NoClearAnswer(FakeVideos):
+    """The connection is lost while ordering: the clip may or may not exist."""
+
+    def __init__(self):
+        super().__init__()
+        self.orders = 0
+
+    def submit(self, prompt, keyframe, seconds, aspect_ratio):
+        self.orders += 1
+        raise MaybeBought("Lost the connection while submitting a video clip.")
+
+
+@needs_ffmpeg
+def test_an_order_with_no_clear_answer_is_never_sent_again_by_itself(owned_job):
+    jobs_dir, job_id, tools = owned_job
+    videos = NoClearAnswer()
+    box = tools(videos)
+    job = make_scenes(jobs_dir, job_id, box)
+    assert videos.orders == 1  # a second order could pay twice: the user decides
+    assert job.status == JobStatus.NEEDS_INPUT and "Lost the connection" in job.last_error
     assert find_account(jobs_dir, SAM).credits == 48
+
+    box.services.videos = FakeVideos()
+    box.resume(job_id)
+    run_round(box, job_id)
+    assert load_job(jobs_dir, job_id).status == JobStatus.AWAITING_MEDIA_REVIEW
 
 
 class FailingClips(FakeVideos):

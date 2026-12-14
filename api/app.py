@@ -20,6 +20,7 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from api import auth, payments
@@ -54,6 +55,13 @@ def create_app(runner: JobRunner, login: bool = False, limiter: RateLimiter | No
     app.include_router(public)
     # Last, so every /api route above wins: anything else is a file of the web page.
     app.mount("/", StaticFiles(directory=PAGE_FOLDER, html=True), name="page")
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(request: Request, error: Exception):
+        """A bug or a broken service while answering: a plain reply instead of "Internal Server Error"."""
+        print(f"Unexpected error on {request.method} {request.url.path}: {error!r}")
+        return JSONResponse(status_code=500, content={"detail": "Something went wrong on our side, so nothing was "
+                                                                "changed. Please try again in a moment."})
 
     @app.middleware("http")
     async def count_requests(request: Request, call_next):

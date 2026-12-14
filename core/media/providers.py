@@ -30,6 +30,15 @@ class ProviderError(Exception):
     """
 
 
+class MaybeBought(ProviderError):
+    """A paid request got no clear answer (the connection was lost, or a server error), so the clip may
+    exist already. Never send it again without asking the user: that could pay twice."""
+
+
+class DailyLimitReached(ProviderError):
+    """The picture service's free daily allowance is used up. Trying again today cannot help."""
+
+
 class ImageProvider(Protocol):
     def generate(self, prompt: str, aspect_ratio: AspectRatio, target: Path) -> None:
         """Create one image and save it to ``target`` (.png)."""

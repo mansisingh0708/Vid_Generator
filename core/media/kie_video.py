@@ -29,7 +29,7 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
-from core.media.providers import ProviderError, VideoStillRunning, VideoTaskFailed
+from core.media.providers import MaybeBought, ProviderError, VideoStillRunning, VideoTaskFailed
 from shared.config import (
     CREDITS_PER_VIDEO,
     RATE_LIMIT_BACKOFF_SECONDS,
@@ -106,35 +106,32 @@ class KieVideos:
             raise ValueError("Seedance image-to-video needs a keyframe")
         if seconds not in DURATIONS:
             raise ValueError(f"Seedance clips are {' or '.join(map(str, DURATIONS))} s, not {seconds} s")
+        return self.create_task(lambda key_name: {
+            "model": MODEL,
+            "input": {"prompt": prompt, "image_url": self.upload(keyframe, key_name),  # upload: free
+                      "resolution": RESOLUTION, "duration": str(seconds)},
+        })
+
+    def create_task(self, body_for: Callable[[str], dict]) -> str:
+        """Start a paid Kie.ai task with the first key that can pay, and return its ID.
+        ``body_for(key_name)`` gives the request (it may upload a file with that key first).
+        Also used for the voice (core/media/kie_tts.py)."""
         problems = []
         for name, _ in self.keys:
             try:
-                task_id = self._submit_with(name, prompt, keyframe, seconds)
+                data = self._call("POST", f"{API}/jobs/createTask", paid=True, key=name, json=body_for(name))
             except KeyCannotPay as error:
                 problems.append(str(error))  # nothing was made, so the next key is safe to try
                 continue
+            try:
+                task_id = data["taskId"]
+            except (KeyError, TypeError):
+                raise MaybeBought(f"Kie.ai accepted the task but sent no task ID. {LOST_SUBMIT}") from None
             # The main key keeps plain IDs, so clips bought before backup keys existed still work.
             return task_id if name == "KIE_API_KEY" else f"{task_id}@{name}"
         if len(problems) == 1:
             raise KeyCannotPay(problems[0])
-        raise KeyCannotPay(f"None of your {len(problems)} Kie.ai keys could pay for this clip: " + " | ".join(problems))
-
-    def _submit_with(self, key_name: str, prompt: str, keyframe: Path, seconds: int) -> str:
-        image_url = self.upload(keyframe, key_name)  # free; fails before anything is paid for
-        data = self._call(
-            "POST",
-            f"{API}/jobs/createTask",
-            paid=True,
-            key=key_name,
-            json={
-                "model": MODEL,
-                "input": {"prompt": prompt, "image_url": image_url, "resolution": RESOLUTION, "duration": str(seconds)},
-            },
-        )
-        try:
-            return data["taskId"]
-        except (KeyError, TypeError):
-            raise ProviderError(f"Kie.ai accepted the clip but sent no task ID. {LOST_SUBMIT}") from None
+        raise KeyCannotPay(f"None of your {len(problems)} Kie.ai keys could pay for this: " + " | ".join(problems))
 
     def upload(self, image: Path, key_name: str = "KIE_API_KEY") -> str:
         """Put a keyframe on Kie.ai's file store and return its URL."""
@@ -153,28 +150,31 @@ class KieVideos:
             raise ProviderError("Kie.ai's file upload sent back no URL") from None
 
     def download(self, task_id: str, target: Path) -> None:
+        info = self.wait_for(task_id)
+        if info.get("creditsConsumed") is not None:
+            self.credits_used.append(float(info["creditsConsumed"]))
+        self._save(first_result_url(info), target)
+
+    def wait_for(self, task_id: str, timeout: float | None = None, poll_every: float | None = None) -> dict:
+        """Wait until the task is done and return its details. VideoTaskFailed if Kie.ai says it failed."""
         # "task_123@KIE_API_KEY_2" was made on that account; a plain ID on the main one.
         task_id, _, key_name = task_id.partition("@")
         key_name = key_name or "KIE_API_KEY"
-        deadline = self._clock() + self.timeout
+        timeout = self.timeout if timeout is None else timeout
+        deadline = self._clock() + timeout
         while True:
             info = self._call("GET", f"{API}/jobs/recordInfo", key=key_name, params={"taskId": task_id}) or {}
             state = info.get("state")
             if state == "success":
-                url = _first_result_url(info)
-                break
+                return info
             if state == "fail":
                 reason = info.get("failMsg") or "no reason given"
                 raise VideoTaskFailed(f"{reason} (Kie.ai code {info.get('failCode') or '?'})")
             if state not in STILL_WORKING and state is not None:
                 raise ProviderError(f"Kie.ai reported an unknown task state {state!r} for {task_id}")
             if self._clock() >= deadline:
-                raise VideoStillRunning(f"Clip {task_id} is still being made after {self.timeout / 60:g} minutes.")
-            self._sleep(self.poll_every)
-
-        if info.get("creditsConsumed") is not None:
-            self.credits_used.append(float(info["creditsConsumed"]))
-        self._save(url, target)
+                raise VideoStillRunning(f"Task {task_id} is still being made after {timeout / 60:g} minutes.")
+            self._sleep(self.poll_every if poll_every is None else poll_every)
 
     def _save(self, url: str, target: Path) -> None:
         # No API key here: the file is on Kie.ai's download host and needs none.
@@ -198,7 +198,7 @@ class KieVideos:
                 response = self.client.request(method, url, headers=headers, **request)
             except httpx.TransportError as error:
                 if paid:
-                    raise ProviderError(LOST_SUBMIT) from error
+                    raise MaybeBought(LOST_SUBMIT) from error
                 if wait is None:
                     raise
                 self._sleep(wait)
@@ -223,19 +223,23 @@ class KieVideos:
                 continue
             meaning = MEANINGS.get(code, "unexpected error")
             details = reply.get("msg") or response.text[:200]
-            error = KeyCannotPay if code in (401, 402) else ProviderError
+            error = ProviderError
+            if code in (401, 402):
+                error = KeyCannotPay
+            elif paid and code >= 500 and code != 505:  # 505: the feature is off, so nothing was made
+                error = MaybeBought
             raise error(f"Kie.ai error {code} with {key}: {meaning} ({details})")
         raise AssertionError("unreachable")
 
 
-def _first_result_url(info: dict) -> str:
+def first_result_url(info: dict) -> str:
     result = info.get("resultJson")
     try:
         urls = (json.loads(result) if isinstance(result, str) else result or {}).get("resultUrls") or []
     except (ValueError, AttributeError):
         urls = []
     if not urls:
-        raise ProviderError(f"Kie.ai says clip {info.get('taskId')} is done but gave no video link")
+        raise ProviderError(f"Kie.ai says clip {info.get('taskId')} is done but gave no file link")
     return urls[0]
 
 

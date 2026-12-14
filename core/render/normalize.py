@@ -22,7 +22,8 @@ def cover(image: Image.Image, size: tuple[int, int]) -> Image.Image:
     """Scale ``image`` to fill ``size`` completely, cropping the centre."""
     width, height = size
     scale = max(width / image.width, height / image.height)
-    crop_w, crop_h = width / scale, height / scale
+    # min(): a rounding error (1920.0000000000002) must not make the crop bigger than the picture.
+    crop_w, crop_h = min(image.width, width / scale), min(image.height, height / scale)
     left, top = (image.width - crop_w) / 2, (image.height - crop_h) / 2
     return image.resize(size, Image.Resampling.LANCZOS, box=(left, top, left + crop_w, top + crop_h))
 

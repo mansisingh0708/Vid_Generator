@@ -8,6 +8,7 @@ dependencies = [
     "fastapi>=0.165.0",
     "google-genai>=3.6.1",
     "httpx>=0.28",
+    "kokoro-onnx>=0.6.1",
     "langgraph>=1.2.24",
     "moviepy==2.2.1",
     "numpy>=2,<2.6",

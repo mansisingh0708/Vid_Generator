@@ -155,9 +155,9 @@ def test_voice_is_made_while_the_scenes_are(tmp_path):
         if is_first:
             overlap.wait()
 
-    def speak_and_meet(text, voice):
+    def speak_and_meet(text, voice, style=None):
         meet_once("voice")
-        return speak(text, voice)
+        return speak(text, voice, style)
 
     def draw_and_meet(prompt, aspect_ratio, target):
         meet_once("picture")
@@ -171,7 +171,7 @@ def test_voice_is_made_while_the_scenes_are(tmp_path):
 def test_a_voice_failure_keeps_the_finished_scenes(tmp_path):
     job, services = make()
 
-    def broken(text, voice):
+    def broken(text, voice, style=None):
         raise RuntimeError("voice service down")
 
     services.tts.speak = broken

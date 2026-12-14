@@ -29,3 +29,9 @@ scripts/*
 !scripts/add_user.py
 !scripts/check_keys.py
 .claude
+
+# Personal study pages
+cinemorph-map.html
+simulation.html
+study-notes.html
+system-design.html

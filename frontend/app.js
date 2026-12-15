@@ -36,6 +36,7 @@ const CHOICE_NAMES = {             // how those choices are shown
   auto: "Picked for this video", pop: "Pop (bouncy)", house: "House (dance)", hip_hop: "Hip-hop (laid-back)",
   tropical: "Tropical (marimba)", uplifting: "Uplifting (piano)", calm: "Calm (no drums)",
 };
+const GAPS_LOUDER = 2.3;          // music between voice lines vs under the voice (music_volume_gaps / music_volume)
 const LINE_SPEED = [0.8, 1.3];     // the narration pace slider: MIN_ and MAX_LINE_SPEED in shared/config.py
 const MUSIC_NOTE = "your assets/bgMusic.mp3, or an original tune made for the video";
 const WORDS_PER_SECOND = [1.5, 2.2];  // how fast narration may be: MIN_ and MAX_WORDS_PER_SECOND in shared/config.py
@@ -839,7 +840,7 @@ function finalPanel(job) {
         </div>
         <div class="settings-grid">
           <label>Music volume <output id="music-out">${Math.round(now.music_volume * 100)}</output>
-            <input id="music-volume" type="range" min="0" max="30" value="${Math.round(now.music_volume * 100)}"
+            <input id="music-volume" type="range" min="0" max="60" value="${Math.round(now.music_volume * 100)}"
                    oninput="byId('music-out').textContent = this.value"></label>
           <label>Music style${job.plan.music_style ? ` <span class="muted small">(the AI chose ${esc(CHOICE_NAMES[job.plan.music_style] || job.plan.music_style)})</span>` : ""}
             <span class="with-button"><select id="music-style" onchange="stopMusicSample()">${options(MUSIC_STYLES, now.music_style || "auto")}</select>
@@ -967,9 +968,9 @@ function chosenSettings() {
     film_look: byId("film-look").checked,
     music: byId("music-on").checked,
     music_style: byId("music-style").value,
-    // Between voice lines the music is louder: 2.5 times, as with the defaults (0.12 and 0.30).
+    // Between voice lines the music is louder: about 2.3 times, as with the defaults (0.3 and 0.7).
     music_volume: volume,
-    music_volume_gaps: Math.abs(volume - now.music_volume) < 0.005 ? now.music_volume_gaps : Math.min(0.5, volume * 2.5),
+    music_volume_gaps: Math.abs(volume - now.music_volume) < 0.005 ? now.music_volume_gaps : Math.min(1, volume * GAPS_LOUDER),
     font: byId("sub-font").value,
     font_size: Number(byId("font-size").value),
     subtitle_position: byId("sub-position").value,
@@ -1013,7 +1014,10 @@ function donePanel(job) {
         <p class="muted">Download it, or make another one from the left.</p></div>
       ${finalVideo(job)}
       <div class="actions">${downloadButton(job, "primary")}
+        <button type="button" class="btn ghost" onclick="act('/reopen', {}, this)">Edit it again</button>
         <button type="button" class="btn ghost" onclick="byId('new-prompt').focus()">Make another video</button></div>
+      <p class="small muted">Edit it again: change the music, words, pictures or anything else. Free until you
+        ask for a new moving clip.</p>
     </section>`;
 }
 

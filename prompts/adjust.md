@@ -17,8 +17,8 @@ Fields and their allowed values:
 - music_style: the kind of background music: "pop" (bouncy, pumping), "house" (dance, piano chords),
   "hip_hop" (laid-back beat, deep bass), "tropical" (marimba, summery), "uplifting" (bright piano,
   corporate), "calm" (soft, no drums) or "auto" (picked for the video). Asking for a style also means music: true.
-- music_volume: how loud the music is under the voice, 0.0 to 0.3 (now about 0.12).
-  "Louder" or "quieter" means about 0.05 more or less than now.
+- music_volume: how loud the music is under the voice, 0.0 to 0.6 (the default is 0.3).
+  "Louder" or "quieter" means about 0.1 more or less than now; "much louder" about 0.2.
 - film_look: true for light film grain and a soft vignette (looks filmed, less AI-made); false for a clean picture.
 
 If the request fits none of these fields (for example "make it funnier"), leave every field null.

@@ -168,9 +168,10 @@ def test_edit_loops_are_allowed():
     job.move_to(JobStatus.GENERATING)  # user asked for regeneration
 
 
-def test_final_statuses_are_dead_ends():
-    for status in (JobStatus.DONE, JobStatus.CANCELLED, JobStatus.EXPIRED, JobStatus.FAILED):
+def test_final_statuses_are_dead_ends_except_editing_an_approved_video():
+    for status in (JobStatus.CANCELLED, JobStatus.EXPIRED, JobStatus.FAILED):
         assert allowed_moves(status) == set()
+    assert allowed_moves(JobStatus.DONE) == {JobStatus.AWAITING_FINAL_REVIEW}
 
 
 def test_any_live_job_can_be_cancelled():

@@ -75,4 +75,6 @@ def mix(
     music[-fade:] *= np.linspace(1, 0, fade)[:, None]
 
     gain = music_gain(voice, under_voice, in_gaps)
-    return np.clip(voice + music * gain[:, None], -1.0, 1.0)
+    mixed = voice + music * gain[:, None]
+    peak = np.abs(mixed).max()
+    return mixed * min(1.0, 0.98 / peak) if peak else mixed  # too loud in places: turned down a little, never clipped

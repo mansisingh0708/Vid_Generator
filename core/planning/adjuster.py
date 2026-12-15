@@ -21,6 +21,9 @@ CAN_ADJUST = ("At this stage you can change: subtitle size (32 to 96), subtitle 
               "(grain) on or off.")
 
 
+GAPS_LOUDER = 2.3  # music between voice lines vs under the voice (as the page does it)
+
+
 class AdjustDraft(BaseModel):
     """What the AI fills in. None means "the user did not ask to change this"."""
 
@@ -46,6 +49,8 @@ def read_adjust_request(text: str, current: RenderSettings, llm: LLM) -> RenderS
     changes = llm.generate(load_prompt("adjust"), message, AdjustDraft).model_dump(exclude_none=True)
     if not changes:
         raise ValueError(f"I can't do that here. {CAN_ADJUST}")
+    if "music_volume" in changes:  # between voice lines the music stays a little louder, as on the page
+        changes["music_volume_gaps"] = min(1.0, changes["music_volume"] * GAPS_LOUDER)
     if "music_style" in changes:
         changes.setdefault("music", True)  # "hip-hop music" also means "music on"
     try:

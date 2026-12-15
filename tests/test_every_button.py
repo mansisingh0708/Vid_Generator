@@ -50,6 +50,26 @@ def press(api, job, path, body) -> dict:
     return job
 
 
+def test_an_approved_video_can_be_edited_again(api):
+    client, _ = api
+    job = new_video(api)
+    assert client.post(f"/api/jobs/{job['id']}/final").json()["status"] == "done"
+
+    reopened = client.post(f"/api/jobs/{job['id']}/reopen")
+    assert reopened.status_code == 200 and reopened.json()["status"] == "awaiting_final_review"
+    louder = {**job["render_settings"], "music_volume": 0.5, "music_volume_gaps": 1.0}
+    job = press(api, job, "/change", {"settings": louder})
+    assert job["render_settings"]["music_volume"] == 0.5 and len(job["final_videos"]) == 2
+    assert client.post(f"/api/jobs/{job['id']}/final").json()["status"] == "done"
+    assert client.post(f"/api/jobs/{job['id']}/reopen").status_code == 200  # as often as they like
+
+
+def test_only_an_approved_video_can_be_opened_again(api):
+    job = new_video(api)
+    response = api[0].post(f"/api/jobs/{job['id']}/reopen")
+    assert response.status_code == 409
+
+
 def scenes_of(job, kind) -> list[int]:
     return [s["index"] for s in job["plan"]["segments"] if s["type"] == kind]
 

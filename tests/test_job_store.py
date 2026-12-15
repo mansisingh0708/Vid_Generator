@@ -86,6 +86,15 @@ def test_a_half_made_rejected_scene_keeps_the_users_note(tmp_path):
     assert load_job(tmp_path, job.id).scene(1).status == SceneStatus.REJECTED
 
 
+def test_an_approved_video_opened_again_and_left_is_done_again_not_deleted(tmp_path):
+    left = job_at(JobStatus.AWAITING_FINAL_REVIEW, hours_ago=30)
+    left.reopened = True
+    save_job(left, tmp_path)
+    recover_jobs(tmp_path)
+    job = load_job(tmp_path, left.id)
+    assert job.status == JobStatus.DONE and not job.reopened
+
+
 def test_reviews_nobody_answered_for_a_day_expire(tmp_path):
     stale = job_at(JobStatus.AWAITING_PLAN_REVIEW, hours_ago=30)
     fresh = job_at(JobStatus.AWAITING_PLAN_REVIEW, hours_ago=1)

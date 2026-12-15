@@ -232,8 +232,15 @@ def tidy_old_jobs(jobs_dir: Path) -> list[str]:
             with editing_job(jobs_dir, found.id) as job:
                 if job.updated_at != found.updated_at:
                     continue  # the user answered a moment ago
-                job.move_to(JobStatus.EXPIRED)
+                if job.reopened:  # it was approved once: left as it was, it is approved again, never deleted
+                    job.move_to(JobStatus.DONE)
+                    job.reopened = False
+                else:
+                    job.move_to(JobStatus.EXPIRED)
         except FileNotFoundError:
+            continue
+        if job.status == JobStatus.DONE:
+            notes.append(f"{job.id}: opened again but not changed for {REVIEW_EXPIRY_HOURS} h, so it is done again")
             continue
         notes.append(f"{job.id} expired: nobody reviewed it for {REVIEW_EXPIRY_HOURS} h. "
                      f"Its files will be deleted in {FILE_RETENTION_DAYS} days.")

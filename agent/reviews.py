@@ -6,6 +6,7 @@
     review_scenes(jobs_dir, job_id, llm, narration={2: "My own words."})    # new narration line
     review_scenes(jobs_dir, job_id, llm, narration_notes={2: "calmer"})     # the AI rewrites the line
     finish(jobs_dir, job_id)
+    reopen(jobs_dir, job_id)                     # an approved video back to the final page, to change it again
     change_scenes(jobs_dir, job_id, llm, changes={2: "a red jar"},          # from the final video: any
                   speeds={3: 1.2}, clips=[4], settings=RenderSettings(fast_paced=True))  # mix of changes
     edit_narration(jobs_dir, job_id, llm, {2: "My own words."})            # from the final video
@@ -355,6 +356,19 @@ def answer_budget(jobs_dir: Path, job_id: str, choice: str) -> Job:
 def finish(jobs_dir: Path, job_id: str) -> Job:
     with _waiting_for(jobs_dir, job_id, JobStatus.AWAITING_FINAL_REVIEW) as job:
         job.move_to(JobStatus.DONE)
+        job.reopened = False
+    return job
+
+
+def reopen(jobs_dir: Path, job_id: str) -> Job:
+    """ "Edit it again": an approved video goes back to the final page, where anything can be changed.
+    Nothing is made again until the user asks for a change."""
+    with _waiting_for(jobs_dir, job_id, JobStatus.DONE) as job:
+        if not job.final_videos:
+            raise ValueError("This video has no finished film to change.")
+        job.move_to(JobStatus.AWAITING_FINAL_REVIEW)
+        job.reopened = True
+        job.notice = None
     return job
 
 

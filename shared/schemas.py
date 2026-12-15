@@ -94,6 +94,8 @@ _PIPELINE_MOVES: dict[JobStatus, set[JobStatus]] = {
 
 def allowed_moves(status: JobStatus) -> set[JobStatus]:
     """Every status a job in ``status`` may move to next."""
+    if status == JobStatus.DONE:
+        return {JobStatus.AWAITING_FINAL_REVIEW}  # "Edit it again": an approved video can always be changed
     if status in FINAL_STATUSES:
         return set()
     moves = set(_PIPELINE_MOVES.get(status, set())) | {JobStatus.CANCELLED, JobStatus.FAILED}
@@ -232,8 +234,10 @@ class RenderSettings(BaseModel):
     subtitle_position: Literal["bottom", "center", "top"] = "bottom"
     music: bool = True  # background music: assets/bgMusic.mp3, or music made in code (core/render/music.py)
     music_style: Literal[MUSIC_STYLES] = "auto"
-    music_volume: float = Field(0.12, ge=0.0, le=0.3)       # while the voice speaks
-    music_volume_gaps: float = Field(0.30, ge=0.0, le=0.5)  # between voice lines
+    # Music made in code is about 2 dB quieter than the voice before mixing. 0.3 puts it ~13 dB under the voice,
+    # where adverts keep it (0.12 was ~21 dB under: too quiet to hear, 2026-12-15).
+    music_volume: float = Field(0.3, ge=0.0, le=0.6)        # while the voice speaks
+    music_volume_gaps: float = Field(0.7, ge=0.0, le=1.0)   # between voice lines
     film_look: bool = True  # light grain, vignette and calmer colours, so it looks filmed, less AI-made
     transition: Literal[TRANSITIONS] = "crossfade"
     transition_duration: float = Field(0.3, ge=0.0, le=1.0)
@@ -305,6 +309,7 @@ class Job(BaseModel):
     needs_render: bool = False            # the scenes or settings changed since the last final video
     last_error: str | None = None  # shown to the user when NEEDS_INPUT or FAILED
     notice: str | None = None      # shown with the final video: a change that could not be made (and why)
+    reopened: bool = False         # an approved video opened again for changes: if left, it is done again, never expired
     resume_status: JobStatus | None = None  # the step an INTERRUPTED or NEEDS_INPUT job carries on from
 
     created_at: datetime = Field(default_factory=utc_now)

@@ -258,6 +258,16 @@ def answer_final(job_id: str, request: Request) -> dict:
     return _view(job, runner)
 
 
+@router.post("/jobs/{job_id}/reopen")
+def reopen(job_id: str, request: Request) -> dict:
+    """ "Edit it again": an approved video goes back to the final page. Free: nothing is made yet."""
+    runner = _runner(request)
+    _idle(request, job_id)
+    job = _answer(lambda: reviews.reopen(runner.jobs_dir, job_id))
+    _log(runner, job_id, "user_action", action="reopen")
+    return _view(job, runner)
+
+
 @router.post("/jobs/{job_id}/adjust")
 def adjust(job_id: str, body: RenderSettings, request: Request) -> dict:
     runner = _runner(request)

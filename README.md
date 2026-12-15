@@ -2,10 +2,23 @@
 
 **AI text-to-video generation with a human in the loop.**
 
-Type an idea like *"Make a 15-second video about a space adventure"* and CineMorph plans the scenes, generates images and video clips, writes and voices a narration, and edits it all into a finished MP4 (**1920×1080, 16:9** by default, the shape Seedance clips come in; 9:16 and 1:1 also work). In the web app the prompt goes straight to the finished video with no stops; then you change anything you like, scene by scene. (Jobs made with `"auto": false` still stop at all three checkpoints below.)
+Type an idea like *"Make a 15-second advert for a cold-brew coffee"* and CineMorph plans the scenes, generates images and video clips, writes and voices a narration, adds music, and edits it all into a finished MP4 (**1920×1080, 16:9** by default, the shape Seedance clips come in; 9:16 and 1:1 also work). Videos are 5 to 60 seconds long.
 
-> **Status:** all 10 build phases are written, plus the setup for many users (login, limits, queue and
-> workers, Postgres, Redis, monitoring, load test, Docker deployment).
+In the web app the prompt goes straight to the finished video with no stops. Then you change anything you like on the final page: pictures, clips, words, voice pace, music, subtitles. An approved video can be opened again later with **Edit it again**. (Jobs made through the API with `"auto": false` still stop at all three checkpoints below.)
+
+**Two kinds of video:**
+
+| | Advert (the web app's default) | Story |
+|---|---|---|
+| Scenes | short pictures, 3–4 s each, fast cuts | pictures of 2–5 s |
+| Narration | punchy lines, 1–3 stressed words per line, a "radio" sound | calm, plain narration |
+| Music | one of five styles, chosen by the AI: pop, house, hip-hop, tropical, uplifting | calm chords, no drums |
+| Voice pace | fixed (no slider) | a pace slider per line |
+
+> **Status:** all 10 build phases are written, plus the setup for many users (login, credits, limits,
+> queue and workers, Postgres, Redis, monitoring, load test, Docker deployment). Latest additions:
+> adverts, a free voice (Kokoro), music made in code, a film look, plain-language problem cards and
+> "Edit it again".
 
 ---
 
@@ -19,20 +32,20 @@ Prompt + options ─► 🛑 Input guardrail ─► 📋 Plan storyboard + style
                          📝 Write timed script ─► 🛑 Script guardrail
                                                             │
                          ┌──────────────────────────────────┴───────────────┐
-             🎙️ Voice, line by line (Kokoro + FFmpeg fit)        🎨🎥 Generate ALL scenes (Kie.ai)
+             🎙️ Voice, line by line (Kokoro + FFmpeg fit)        🎨🎥 Generate ALL scenes (FLUX + Seedance)
                          │                                                  │
                          │                     🧑 Checkpoint 2: batch-review every scene,
                          │                        regenerate only the rejected ones
                          └──────────────────────────────────┬───────────────┘
                                                             │
-       ✂️ Render: normalize + resize ─► pan/zoom ─► concat + crossfades ─► subtitles ─► voice
+  ✂️ Render: normalize + resize ─► pan/zoom ─► concat + transitions ─► subtitles ─► voice + music ─► film look
                                                             │
-                         🧑 Checkpoint 3: review final video (download / redo scene / adjust)
+                🧑 Checkpoint 3: the final page (download / change any scene / adjust / edit it again)
                                                             │
                                                      📊 Offline evals
 ```
 
-1. **Job options**: you pick a style preset, a voice and an aspect ratio (9:16, 16:9 or 1:1) along with your prompt.
+1. **Job options**: along with your prompt you pick advert or story, a length (5–60 s), a style preset, a voice and an aspect ratio (9:16, 16:9 or 1:1).
 2. **Guardrails** check every piece of text you type, including feedback at the review screens. They reject unsafe content and prompt injection. They also check the AI's output: scene counts and durations, and script pacing (1.5–2.2 words/sec, no gaps or overlaps). If a check fails, that step is retried up to 3 times; a script whose lines are still too long then has just those lines shortened.
 3. **Planning**: the text AI (OpenAI by default) breaks the prompt into IMAGE scenes (2–5 s; 3–4 s in an advert) and VIDEO scenes (5 s each, 0–4 of them). It also writes a **style bible** describing the look and the recurring characters. This text is added to every generation prompt so the scenes look like one video.
 4. **Checkpoint 1** happens before any paid generation and shows the estimated credit cost. A wrong plan costs nothing.
@@ -44,7 +57,9 @@ Prompt + options ─► 🛑 Input guardrail ─► 📋 Plan storyboard + style
    - If a video scene fails, an image with a zoom effect takes its place, marked in the gallery. If a *change* to a finished scene fails, the scene keeps the picture or clip, description and narration it had, and the page says so.
    - A clip order that got no clear answer (a lost connection) is never sent again by itself: the job pauses and you decide, so a clip is not paid for twice.
    - Generated media gets a free safety check (OpenAI moderation): every picture as soon as it's made (a flagged one is redrawn once, then the job stops), and 3 frames of every clip (a flagged clip is swapped for the scene's picture, never bought again).
-6. **The voice is generated one line at a time.** Each narration line is placed in its own time slot. A line is spoken at the voice's natural speed and sped up by at most 10%, and any leftover time is filled with silence, so the voice and subtitles never drift apart.
+6. **The voice is generated one line at a time**, for free on your own computer (Kokoro 82M; OpenAI, Gemini or ElevenLabs can be chosen instead). Each narration line is placed in its own time slot. A line is spoken at the voice's natural speed and sped up by at most 10%, and any leftover time is filled with silence, so the voice and subtitles never drift apart.
+   - A line too long for its scene never stops the video: the AI shortens it, then code cuts words, then it is sped up.
+   - **Adverts** sound like a radio ad: the script AI marks 1–3 words per line to stress, Kokoro holds those words a little longer and says them louder, and FFmpeg adds EQ, a compressor and loudness levelling.
 7. **Checkpoint 2** shows all scenes in one gallery. You leave feedback per scene and only the rejected scenes are regenerated, for up to 3 rounds. After that you can keep a scene as it is, swap in an image with zoom, or cancel the job.
 8. **Rendering** (MoviePy + FFmpeg):
    - Every clip is trimmed or padded to its exact planned length, set to 30 fps, and has its own audio removed.
@@ -52,18 +67,22 @@ Prompt + options ─► 🛑 Input guardrail ─► 📋 Plan storyboard + style
    - Still images get Ken Burns motion.
    - Scenes are joined with crossfades.
    - Wrapped, animated subtitles are burned in.
-   - The narration and **background music** are added. The music is your own `assets/bgMusic.mp3` if you add one; otherwise it is made in code for each video (`core/render/music.py`, free): upbeat drums, bass and chords for an advert, calm chords for a story. It gets quieter while the voice speaks.
+   - The narration and **background music** are added. The music is your own `assets/bgMusic.mp3` if you add one; otherwise it is made in code for each video (`core/render/music.py`, free, no files needed). For an advert the planner picks one of five styles (pop, house, hip-hop, tropical, uplifting); a story gets calm chords. The same video always gets the same tune. The music sits about 11 dB under the voice, is louder between lines, fades out at the end, and is turned down if the mix would clip.
    - A **film look** is added while FFmpeg encodes: slightly calmer colours, darker corners like a real lens and a light moving grain, so the AI pictures look less clean and more like a camera. It adds no noticeable render time.
 9. **Checkpoint 3**: you can download the video, or change anything and press one button (`POST /change`, `agent/reviews.py` `change_scenes`):
-   - Under each scene, the same boxes as Checkpoint 2: change the picture or clip, change the narration (say how, or type the words), a **pace slider** for the line (0.8× to 1.3×), and a checkbox to turn a picture into a moving clip (paid) or a clip into a still picture (free).
-   - For the whole video: **fast-paced** (quick cuts, punchy zooms, captions a few words at a time, a 10% quicker voice; on by default for adverts), subtitle font, size and position, transitions (crossfade, white flash, none), how pictures move (mixed, zoom in, zoom out, pan, none), background music on/off and its volume, and the film look on/off.
+   - Under each scene, the same boxes as Checkpoint 2: change the picture or clip, change the narration (say how, or type the words), a **pace slider** for the line (0.8× to 1.3×, stories only), and a checkbox to turn a picture into a moving clip (paid) or a clip into a still picture (free).
+   - For the whole video: **fast-paced** (quick cuts, punchy zooms, captions a few words at a time, and for a story a 10% quicker voice; on by default for adverts), subtitle font (Poppins, Anton, Bebas Neue, Archivo Black or your own, with a ▶ preview), size and position, transitions (crossfade, white flash, none), how pictures move (mixed, zoom in, zoom out, pan, none), background music on/off, its **style** (with a ▶ Listen button that plays 12 s of it) and its volume, and the film look on/off.
+   - If a changed scene's new picture or clip cannot be made (refused, service down, daily limit used up), the scene keeps what it had and the page says so; the other changes are still made.
+   - After you approve the video, **Edit it again** brings it back to the final page. It is free unless you ask for a new moving clip. Left unchanged for a day, it goes back to approved; it does not expire.
    - Only what changed is made again. A new pace or fast-paced re-times the voice already made: no new voice calls.
    - Redoing a scene also rewrites and re-voices its narration line if what happens in the scene changes.
    - "Adjust" in plain words is mapped to the same fixed set of `RenderSettings`.
 
 **No reviews until the end (`JobOptions.auto`, the web app's default):** `plan_storyboard` goes straight on to the script, and `request_user_review("media")` approves itself, so one round goes from the prompt to the finished video.
 
-A single **director**, built as a **LangGraph** graph (`choose → act → choose …`, with a `wait_for_user` node for the human-in-the-loop pause), runs the 7 tools below in a fixed order. Plain code picks each next step from the saved job (`usual_next_step` in `agent/director.py`); the AI is used only inside the tools, for the creative work. The tools are plain Python methods of `VideoTools` in `agent/tools.py`, and each one checks that it is allowed to run now.
+A single **director**, built as a **LangGraph** graph (`choose → act → choose …`, with a `wait_for_user` node for the human-in-the-loop pause), runs the 7 tools below in a fixed order. Plain code picks each next step from the saved job (`usual_next_step` in `agent/director.py`); no AI chooses the next tool, so there is no extra cost or waiting and no wrong pick. The AI is used only inside the tools, for the creative work. The tools are plain Python methods of `VideoTools` in `agent/tools.py`, and each one checks that it is allowed to run now.
+
+The director does not stop for problems it can fix: a tool that fails is noted and tried again in the usual order. It stops only after 3 failed calls in a row, a step that keeps failing, or 60 steps (a loop guard; a 60 s advert needs about 26).
 
 | # | Tool | Wraps |
 |---|----------|-------|
@@ -84,6 +103,8 @@ Tools 3–5 start background tasks and return a task ID straight away instead of
 - **Every job has a credit budget**, and the job pauses before any call that would exceed it.
 - **Every failure case has a defined outcome**: timeouts, rate limits, repeated guardrail failures, cancellation and expiry.
 - **Every tool call, retry, cost and user action** is logged to `data/jobs/{job_id}/events.jsonl`.
+- **Problems are explained in plain words.** When a job stops, the page shows a problem card: what happened, a tip, and one button (Resume, Buy credits or New video), with the technical details folded away (`api/problems.py`).
+- **Backups:** up to 9 Cloudflare accounts can share the picture work (`CLOUDFLARE_ACCOUNT_ID_2` … `_9`); a used-up account is skipped until 00:00 UTC. When the OpenAI or Gemini voice fails, ElevenLabs on Kie.ai takes over, and the whole script is voiced again so a video keeps one voice.
 
 ---
 
@@ -128,7 +149,7 @@ tests/      unit and integration tests
 loadtest/   Locust load test and its results
 deploy/     Caddyfile (the HTTPS front door)
 monitoring/ Prometheus settings and the Grafana dashboard
-assets/     your font1.ttf (optional)
+assets/     subtitle fonts (fonts/), your own bgMusic.mp3 and font1.ttf (both optional)
 data/       your jobs (jobs/jobs.db and one folder per job)
 ```
 
@@ -246,6 +267,8 @@ figures in [loadtest/RESULTS.md](loadtest/RESULTS.md).
   pictures and videos are deleted. To keep a job's files, put an empty file named `KEEP` in its folder
   (`data/jobs/JOB_ID/`).
 - Real mode with a missing key stops at once with a message saying which key to add.
+- The free Kokoro voice downloads its model files once (about 190 MB) into `data/models/kokoro/` the
+  first time a real job speaks. No key or extra install is needed, also on Windows.
 
 ### Test
 

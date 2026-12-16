@@ -4,7 +4,7 @@
 
 Type an idea like *"Make a 15-second advert for a cold-brew coffee"* and CineMorph plans the scenes, generates images and video clips, writes and voices a narration, adds music, and edits it all into a finished MP4 (**1920×1080, 16:9** by default, the shape Seedance clips come in; 9:16 and 1:1 also work). Videos are 5 to 60 seconds long.
 
-In the web app the prompt goes straight to the finished video with no stops. Then you change anything you like on the final page: pictures, clips, words, voice pace, music, subtitles. An approved video can be opened again later with **Edit it again**. (Jobs made through the API with `"auto": false` still stop at all three checkpoints below.)
+In the web app the prompt goes straight to the finished video with no stops. Then you change anything you like on the final page: pictures, clips, words, voice pace, music, subtitles. An approved video can be opened again later with **Edit it again**. (Jobs made through the API with `"auto": false` also stop for a plan review and a scene review; see below.)
 
 **Two kinds of video:**
 
@@ -26,29 +26,31 @@ In the web app the prompt goes straight to the finished video with no stops. The
 
 ```
 Prompt + options ─► 🛑 Input guardrail ─► 📋 Plan storyboard + style bible ─► 🛑 Plan guardrail
-                                                            │
-                     🧑 Checkpoint 1: review the plan + cost estimate (approve / edit / redo)
-                                                            │
-                         📝 Write timed script ─► 🛑 Script guardrail
-                                                            │
-                         ┌──────────────────────────────────┴───────────────┐
-             🎙️ Voice, line by line (Kokoro + FFmpeg fit)        🎨🎥 Generate ALL scenes (FLUX + Seedance)
-                         │                                                  │
-                         │                     🧑 Checkpoint 2: batch-review every scene,
-                         │                        regenerate only the rejected ones
-                         └──────────────────────────────────┬───────────────┘
-                                                            │
-  ✂️ Render: normalize + resize ─► pan/zoom ─► concat + transitions ─► subtitles ─► voice + music ─► film look
-                                                            │
-                🧑 Checkpoint 3: the final page (download / change any scene / adjust / edit it again)
-                                                            │
-                                                     📊 Offline evals
+                                        │
+                (⏸ plan review: only for API jobs with "auto": false)
+                                        │
+                  📝 Write timed script ─► 🛑 Script guardrail
+                                        │
+                ┌───────────────────────┴───────────────────────┐
+   🎙️ Voice, line by line                          🎨🎥 Generate ALL scenes
+   (Kokoro + FFmpeg fit)                            (FLUX + Seedance)
+                │                                               │
+                │          (⏸ scene review: only for API jobs with "auto": false)
+                └───────────────────────┬───────────────────────┘
+                                        │
+  ✂️ Render: resize ─► pan/zoom ─► transitions ─► subtitles ─► voice + music ─► film look
+                                        │
+     🧑 Your review: the final page (download / change any scene / adjust / edit it again)
+                                        │
+                                 📊 Offline evals
 ```
+
+In the web app there is **one stop: the final page**. API jobs sent with `"auto": false` also stop at the two ⏸ points.
 
 1. **Job options**: along with your prompt you pick advert or story, a length (5–60 s), a style preset, a voice and an aspect ratio (9:16, 16:9 or 1:1).
 2. **Guardrails** check every piece of text you type, including feedback at the review screens. They reject unsafe content and prompt injection. They also check the AI's output: scene counts and durations, and script pacing (1.5–2.2 words/sec, no gaps or overlaps). If a check fails, that step is retried up to 3 times; a script whose lines are still too long then has just those lines shortened.
 3. **Planning**: the text AI (OpenAI by default) breaks the prompt into IMAGE scenes (2–5 s; 3–4 s in an advert) and VIDEO scenes (5 s each, 0–4 of them). It also writes a **style bible** describing the look and the recurring characters. This text is added to every generation prompt so the scenes look like one video.
-4. **Checkpoint 1** happens before any paid generation and shows the estimated credit cost. A wrong plan costs nothing.
+4. **Plan review** (API jobs with `"auto": false` only) happens before any paid generation and shows the estimated credit cost. A wrong plan costs nothing.
 5. **Media and voice are generated at the same time, as real background tasks.**
    - All scenes are sent together and polled together.
    - Images come from Cloudflare FLUX.2 klein 9B (free daily allowance of about 7 pictures, then the 4B model for a few more; OpenAI GPT Image can be chosen instead). Video clips come from Seedance 1.0 Pro Fast on Kie.ai, which animates a keyframe image of the scene (uploaded to Kie.ai's free file store first).
@@ -60,7 +62,7 @@ Prompt + options ─► 🛑 Input guardrail ─► 📋 Plan storyboard + style
 6. **The voice is generated one line at a time**, for free on your own computer (Kokoro 82M; OpenAI, Gemini or ElevenLabs can be chosen instead). Each narration line is placed in its own time slot. A line is spoken at the voice's natural speed and sped up by at most 10%, and any leftover time is filled with silence, so the voice and subtitles never drift apart.
    - A line too long for its scene never stops the video: the AI shortens it, then code cuts words, then it is sped up.
    - **Adverts** sound like a radio ad: the script AI marks 1–3 words per line to stress, Kokoro holds those words a little longer and says them louder, and FFmpeg adds EQ, a compressor and loudness levelling.
-7. **Checkpoint 2** shows all scenes in one gallery. You leave feedback per scene and only the rejected scenes are regenerated, for up to 3 rounds. After that you can keep a scene as it is, swap in an image with zoom, or cancel the job.
+7. **Scene review** (API jobs with `"auto": false` only) shows all scenes in one gallery. You leave feedback per scene and only the rejected scenes are regenerated, for up to 3 rounds. After that you can keep a scene as it is, swap in an image with zoom, or cancel the job.
 8. **Rendering** (MoviePy + FFmpeg):
    - Every clip is trimmed or padded to its exact planned length, set to 30 fps, and has its own audio removed.
    - Clips are resized to the job's frame.
@@ -69,8 +71,8 @@ Prompt + options ─► 🛑 Input guardrail ─► 📋 Plan storyboard + style
    - Wrapped, animated subtitles are burned in.
    - The narration and **background music** are added. The music is your own `assets/bgMusic.mp3` if you add one; otherwise it is made in code for each video (`core/render/music.py`, free, no files needed). For an advert the planner picks one of five styles (pop, house, hip-hop, tropical, uplifting); a story gets calm chords. The same video always gets the same tune. The music sits about 11 dB under the voice, is louder between lines, fades out at the end, and is turned down if the mix would clip.
    - A **film look** is added while FFmpeg encodes: slightly calmer colours, darker corners like a real lens and a light moving grain, so the AI pictures look less clean and more like a camera. It adds no noticeable render time.
-9. **Checkpoint 3**: you can download the video, or change anything and press one button (`POST /change`, `agent/reviews.py` `change_scenes`):
-   - Under each scene, the same boxes as Checkpoint 2: change the picture or clip, change the narration (say how, or type the words), a **pace slider** for the line (0.8× to 1.3×, stories only), and a checkbox to turn a picture into a moving clip (paid) or a clip into a still picture (free).
+9. **The final page** (every job stops here): you can download the video, or change anything and press one button (`POST /change`, `agent/reviews.py` `change_scenes`):
+   - Under each scene, the same boxes as the scene review: change the picture or clip, change the narration (say how, or type the words), a **pace slider** for the line (0.8× to 1.3×, stories only), and a checkbox to turn a picture into a moving clip (paid) or a clip into a still picture (free).
    - For the whole video: **fast-paced** (quick cuts, punchy zooms, captions a few words at a time, and for a story a 10% quicker voice; on by default for adverts), subtitle font (Poppins, Anton, Bebas Neue, Archivo Black or your own, with a ▶ preview), size and position, transitions (crossfade, white flash, none), how pictures move (mixed, zoom in, zoom out, pan, none), background music on/off, its **style** (with a ▶ Listen button that plays 12 s of it) and its volume, and the film look on/off.
    - If a changed scene's new picture or clip cannot be made (refused, service down, daily limit used up), the scene keeps what it had and the page says so; the other changes are still made.
    - After you approve the video, **Edit it again** brings it back to the final page. It is free unless you ask for a new moving clip. Left unchanged for a day, it goes back to approved; it does not expire.
